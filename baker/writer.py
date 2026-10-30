@@ -1,0 +1,579 @@
+"""Write the mod folder:
+
+  <out>/textures/interiorgi/<cell>_<k>.dds   3D RGBA16F probe volumes
+  <out>/shaders/<shader>.omwfx                one post shader per cell
+  <out>/scripts/interiorgi/player.lua         switches shaders on cell change
+  <out>/scripts/interiorgi/cells.lua          cell name -> shader name
+  <out>/InteriorGI.omwscripts
+  <out>/InteriorGI.esp                         interior sunlight set to 0
+
+Texture layout (x, y, z = probe index, texel centres):
+  0..2  E_ind R, G, B      (c0, c1x, c1y, c1z) bounces + hidden-light direct
+  3     D_sh               shadowed direct of shader-visible lights (luminance)
+  4     D_un               same unshadowed; c0 is negative for invalid probes
+  5..7  L_ext R, G, B      engine lighting of lights the shader cannot see
+"""
+import glob
+import hashlib
+import json
+import os
+import re
+import struct
+import subprocess
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+# --------------------------------------------------------------------------
+# DDS (legacy header, D3DFMT_A16B16G16R16F = 113, volume texture)
+# --------------------------------------------------------------------------
+def write_dds_volume_rgba16f(path, vol):
+    """vol: float array (Z, Y, X, 4)."""
+    Z, Y, X, C = vol.shape
+    assert C == 4
+    DDSD = 0x1 | 0x2 | 0x4 | 0x1000 | 0x8 | 0x800000  # caps|height|width|pixfmt|pitch|depth
+    header = struct.pack(
+        "<4sIIIIIII11I",
+        b"DDS ", 124, DDSD, Y, X, X * 8, Z, 1, *([0] * 11))
+    pixfmt = struct.pack("<IIIIIIII", 32, 0x4, 113, 0, 0, 0, 0, 0)
+    caps = struct.pack("<IIIII", 0x1000 | 0x8, 0x200000, 0, 0, 0)
+    data = np.ascontiguousarray(vol.astype(np.float16)).tobytes()
+    with open(path, "wb") as f:
+        f.write(header + pixfmt + caps + data)
+
+
+def write_dds_volume_rgba8(path, vol):
+    """vol: uint8 array (Z, Y, X, 4) RGBA, written as A8R8G8B8 (uncompressed)."""
+    Z, Y, X, C = vol.shape
+    assert C == 4
+    DDSD = 0x1 | 0x2 | 0x4 | 0x1000 | 0x8 | 0x800000
+    header = struct.pack("<4sIIIIIII11I", b"DDS ", 124, DDSD, Y, X, X * 4, Z, 1, *([0] * 11))
+    pixfmt = struct.pack("<IIIIIIII", 32, 0x41, 0, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000)
+    caps = struct.pack("<IIIII", 0x1000 | 0x8, 0x200000, 0, 0, 0)
+    bgra = np.ascontiguousarray(vol[..., [2, 1, 0, 3]].astype(np.uint8))
+    with open(path, "wb") as f:
+        f.write(header + pixfmt + caps + bgra.tobytes())
+
+
+BRICK = 4  # probes per brick edge
+
+
+def write_dds_2d_rgba16f(path, img):
+    """img: float array (H, W, 4)."""
+    H, W, C = img.shape
+    DDSD = 0x1 | 0x2 | 0x4 | 0x1000 | 0x8
+    header = struct.pack("<4sIIIIIII11I", b"DDS ", 124, DDSD, H, W, W * 8, 0, 1, *([0] * 11))
+    pixfmt = struct.pack("<IIIIIIII", 32, 0x4, 113, 0, 0, 0, 0, 0)
+    caps = struct.pack("<IIIII", 0x1000, 0, 0, 0, 0)
+    with open(path, "wb") as f:
+        f.write(header + pixfmt + caps + np.ascontiguousarray(img.astype(np.float16)).tobytes())
+
+
+def pack_shadow_maps(maps):
+    """(n, R, R) -> atlas (rows*R, cols*R, 4): four lamps per tile (channels)."""
+    n = maps.shape[0]
+    R = maps.shape[1] if n else 1
+    tiles = max((n + 3) // 4, 1)
+    cols = min(tiles, 16)
+    rows = (tiles + cols - 1) // cols
+    img = np.full((rows * R, cols * R, 4), 60000.0, np.float32)
+    for s in range(n):
+        ti, ch = s // 4, s % 4
+        tx, ty = ti % cols, ti // cols
+        img[ty * R:(ty + 1) * R, tx * R:(tx + 1) * R, ch] = maps[s]
+    return img, R, cols
+
+
+def pack_volumes(res):
+    """Sparse packing.  The probe grid is cut into BRICK^3 bricks; only bricks
+    with at least one valid probe are stored, side by side in an atlas.
+    A small indirection volume maps brick -> atlas position (w = 1 if stored).
+    Returns (indirection (Z,Y,X,4), [8 atlas volumes (Z,Y,X,4)], info)."""
+    eind = res["eind"]        # (X,Y,Z,3,4)
+    sh = res["shadow"]        # (X,Y,Z,2,4)
+    leng = res["leng"]        # (X,Y,Z,3,4)
+    valid = res["valid"]
+    filled = res.get("filled", valid > 0)
+    dun = sh[..., 1, :].copy()
+    c0 = np.abs(dun[..., 0]) + 1e-6
+    # D_un c0 carries the probe state: > 0 valid, < 0 filled by dilation
+    # (fallback where no valid probe is near), -60000 no data
+    dun[..., 0] = np.where(valid > 0, c0, np.where(filled, -c0, -60000.0))
+    vols = [eind[..., 0, :], eind[..., 1, :], eind[..., 2, :], sh[..., 0, :], dun,
+            leng[..., 0, :], leng[..., 1, :], leng[..., 2, :]]
+    return pack_bricks(vols, valid, filled, res["vis"], state_vol=4)
+
+
+def pack_bricks(vols, valid, filled, vis, state_vol):
+    """vols: list of (X,Y,Z,4) volumes; vols[state_vol][...,0] < -30000 = no data."""
+    dims = np.array(valid.shape)
+    bd = (dims + BRICK - 1) // BRICK
+    kept = []
+    for bx in range(bd[0]):
+        for by in range(bd[1]):
+            for bz in range(bd[2]):
+                sl = filled[bx * BRICK:(bx + 1) * BRICK, by * BRICK:(by + 1) * BRICK, bz * BRICK:(bz + 1) * BRICK]
+                if sl.any():
+                    kept.append((bx, by, bz))
+    k = max(len(kept), 1)
+    ax = int(np.ceil(k ** (1.0 / 3.0)))
+    ay = ax
+    az = int(np.ceil(k / (ax * ay)))
+    ind = np.zeros((*bd, 4), np.float32)
+    atl = [np.zeros((ax * BRICK, ay * BRICK, az * BRICK, 4), np.float32) for _ in vols]
+    atl[state_vol][..., 0] = -60000.0  # padding: no data
+    for i, (bx, by, bz) in enumerate(kept):
+        px, py, pz = i % ax, (i // ax) % ay, i // (ax * ay)
+        ind[bx, by, bz] = (px, py, pz, 1.0)
+        src = (slice(bx * BRICK, min((bx + 1) * BRICK, dims[0])),
+               slice(by * BRICK, min((by + 1) * BRICK, dims[1])),
+               slice(bz * BRICK, min((bz + 1) * BRICK, dims[2])))
+        n = [s.stop - s.start for s in src]
+        dst = (slice(px * BRICK, px * BRICK + n[0]),
+               slice(py * BRICK, py * BRICK + n[1]),
+               slice(pz * BRICK, pz * BRICK + n[2]))
+        for a, v in zip(atl, vols):
+            a[dst] = v[src]
+    # visibility atlas: per probe OCT x OCT mean distances, four per RGBA
+    # texel -> OCT x OCT/4 RGBA texels: x = probe.x*OCT + tu,
+    # y = probe.y*OCT/4 + tv//4, channel tv%4
+    # vis: (X,Y,Z,OCT*OCT)
+    OCT = int(round(np.sqrt(vis.shape[3])))
+    A = np.array([ax, ay, az]) * BRICK
+    pv = np.full((A[0], A[1], A[2], OCT, OCT), 2.0, np.float32)  # probe atlas, tv, tu
+    for i, (bx, by, bz) in enumerate(kept):
+        px, py, pz = i % ax, (i // ax) % ay, i // (ax * ay)
+        src = (slice(bx * BRICK, min((bx + 1) * BRICK, dims[0])),
+               slice(by * BRICK, min((by + 1) * BRICK, dims[1])),
+               slice(bz * BRICK, min((bz + 1) * BRICK, dims[2])))
+        n = [s.stop - s.start for s in src]
+        dst = (slice(px * BRICK, px * BRICK + n[0]),
+               slice(py * BRICK, py * BRICK + n[1]),
+               slice(pz * BRICK, pz * BRICK + n[2]))
+        pv[dst] = vis[src].reshape(n[0], n[1], n[2], OCT, OCT)
+    q = pv.reshape(A[0], A[1], A[2], OCT // 4, 4, OCT)       # X,Y,Z,row,ch,tu
+    q = q.transpose(0, 5, 1, 3, 2, 4)                         # X,tu,Y,row,Z,ch
+    visvol = q.reshape(A[0] * OCT, A[1] * OCT // 4, A[2], 4)
+    tr = lambda v: np.transpose(v, (2, 1, 0, 3))  # (X,Y,Z,4) -> (Z,Y,X,4)  # noqa: E731
+    info = dict(bricks=bd, atlas=A, kept=len(kept))
+    return tr(ind), [tr(a) for a in atl] + [tr(visvol)], info
+
+
+# --------------------------------------------------------------------------
+# naming
+# --------------------------------------------------------------------------
+def shader_name(cell_name):
+    slug = re.sub(r"[^a-z0-9]+", "_", cell_name.lower()).strip("_")[:40]
+    h = hashlib.md5(cell_name.lower().encode("utf-8")).hexdigest()[:8]
+    return f"igi_{slug}_{h}"
+
+
+# --------------------------------------------------------------------------
+# shader
+# --------------------------------------------------------------------------
+SHADER_TEMPLATE = open(os.path.join(HERE, "shader_template.omwfx"), encoding="utf-8").read()
+FLICKER_PASS = open(os.path.join(HERE, "flicker_pass.omwfx"), encoding="utf-8").read()
+FLICKER_TEMPLATE = open(os.path.join(HERE, "flicker_template.omwfx"), encoding="utf-8").read()
+FLICKER_SHADER = "igi_flicker"
+
+
+def flicker_type(flags):
+    up = (flags or "").upper()
+    return (2 if "FLICKER_SLOW" in up else 1 if "FLICKER" in up else
+            4 if "PULSE_SLOW" in up else 3 if "PULSE" in up else 0)
+
+
+def _flick_items(entries, text):
+    """entries: list of (pos, type, seed)."""
+    items = [f"vec4({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f}, {ft * 1000.0 + sd:.1f})" for p, ft, sd in entries]
+    if not items:
+        items = ["vec4(1e9, 1e9, 1e9, 0.0)"]
+    text = text.replace("@NFLICK@", str(len(items)))
+    text = text.replace("@LSIZE@", ", ".join(["0.0"] * len(items)))
+    return text.replace("@FLICK@", ",\n        ".join(items))
+
+
+def _flick_items_raw(entries, text):
+    """entries: list of (pos, w, size)."""
+    items = [f"vec4({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f}, {float(w):.1f})" for p, w, _s in entries]
+    sizes = [f"{float(sz):.2f}" for _p, _w, sz in entries]
+    if not items:
+        items = ["vec4(1e9, 1e9, 1e9, 0.0)"]
+        sizes = ["0.0"]
+    text = text.replace("@NFLICK@", str(len(items)))
+    text = text.replace("@LSIZE@", ", ".join(sizes))
+    return text.replace("@FLICK@", ",\n        ".join(items))
+
+
+def write_flicker_shader(out_dir):
+    sh_dir = os.path.join(out_dir, "shaders")
+    os.makedirs(sh_dir, exist_ok=True)
+    text = FLICKER_TEMPLATE.replace("@FLICKPASS@", FLICKER_PASS)
+    text = _flick_items([], text).replace("@RT@", "RT_" + FLICKER_SHADER)
+    with open(os.path.join(sh_dir, FLICKER_SHADER + ".omwfx"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
+def write_cell(out_dir, cell_name, res, lights=(), light_int=None):
+    name = shader_name(cell_name)
+    tex_dir = os.path.join(out_dir, "textures", "interiorgi")
+    sh_dir = os.path.join(out_dir, "shaders")
+    os.makedirs(tex_dir, exist_ok=True)
+    os.makedirs(sh_dir, exist_ok=True)
+    ind, vols, info = pack_volumes(res)
+    samplers = []
+
+    def add_sampler(sampler, fn, v):
+        write_dds_volume_rgba16f(os.path.join(tex_dir, fn), v)
+        samplers.append(
+            f"sampler_3d {sampler} {{\n"
+            f"    source = \"textures/interiorgi/{fn}\";\n"
+            f"    min_filter = nearest;\n    mag_filter = nearest;\n"
+            f"    wrap_s = clamp_to_edge;\n    wrap_t = clamp_to_edge;\n    wrap_r = clamp_to_edge;\n}}\n")
+
+    add_sampler("igiInd", f"{name}_ind.dds", ind)
+    for k, v in enumerate(vols[:8]):
+        add_sampler(f"igiTex{k}", f"{name}_{k}.dds", v)
+    add_sampler("igiVis", f"{name}_vis.dds", vols[8])
+    smaps = res.get("shadow_maps", np.zeros((0, 1, 1), np.float32))
+    simg, sres, scols = pack_shadow_maps(smaps)
+    write_dds_2d_rgba16f(os.path.join(tex_dir, f"{name}_shadow.dds"), simg)
+    samplers.append(
+        f"sampler_2d igiShadow {{\n"
+        f"    source = \"textures/interiorgi/{name}_shadow.dds\";\n"
+        f"    min_filter = nearest;\n    mag_filter = nearest;\n"
+        f"    wrap_s = clamp_to_edge;\n    wrap_t = clamp_to_edge;\n}}\n")
+    o = res["origin"]
+    vec = lambda a: f"vec3({float(a[0]):.4f}, {float(a[1]):.4f}, {float(a[2]):.4f})"  # noqa: E731
+    text = SHADER_TEMPLATE.replace("@FLICKPASS@", FLICKER_PASS)
+    text = text.replace("@SAMPLERS@", "\n".join(samplers))
+    text = text.replace("@CELL@", cell_name.replace('"', "'"))
+    text = text.replace("@ORIGIN@", vec(o))
+    text = text.replace("@SPACING@", f"{res['spacing']:.4f}")
+    text = text.replace("@DIMS@", vec(res["dims"]))
+    text = text.replace("@BDIMS@", vec(info["bricks"]))
+    text = text.replace("@ADIMS@", vec(info["atlas"]))
+    text = text.replace("@BRICK@", f"{float(BRICK):.1f}")
+    # baked lamp list: position, shadow map slot * 8 + flicker type
+    slots = list(res.get("shadow_lights", []))
+    items = [(lights[li]["pos"], s * 8 + int(lights[li].get("ftype") or 0), float(lights[li].get("size") or 0.0))
+             for s, li in enumerate(slots)]
+    text = _flick_items_raw(items, text)
+    # baked lamps for the direct light (index = shadow slot)
+    lp, lc = [], []
+    for s_, li in enumerate(slots):
+        L = lights[li]
+        I = light_int[li] if light_int is not None else np.zeros(3)
+        lp.append(f"vec4({L['pos'][0]:.2f}, {L['pos'][1]:.2f}, {L['pos'][2]:.2f}, {float(L['radius']):.1f})")
+        lc.append(f"vec4({I[0]:.6g}, {I[1]:.6g}, {I[2]:.6g}, {float(L.get('size') or 0.0):.2f})")
+    if not lp:
+        lp, lc = ["vec4(0.0, 0.0, -1e9, 1.0)"], ["vec4(0.0)"]
+    text = text.replace("@NLAMP@", str(len(lp)))
+    text = text.replace("@LAMP_POS@", ",\n        ".join(lp)).replace("@LAMP_COL@", ",\n        ".join(lc))
+    text = text.replace("@SH_RES@", f"{float(sres):.1f}").replace("@SH_COLS@", f"{float(scols):.1f}")
+    text = text.replace("@SH_ATLAS@", f"vec2({float(simg.shape[1]):.1f}, {float(simg.shape[0]):.1f})")
+    text = text.replace("@RT@", "RT_" + name)
+    print(f"  stored {info['kept']} bricks, atlas {tuple(info['atlas'])}")
+    with open(os.path.join(sh_dir, name + ".omwfx"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    return name
+
+
+# --------------------------------------------------------------------------
+# Lua + omwscripts
+# --------------------------------------------------------------------------
+# bumped whenever the lighting model changes; older shaders are baked again
+MODEL_VERSION = "0.6"
+
+
+def is_current(shader_path):
+    """True if a cell shader exists and was made with the current lighting model."""
+    try:
+        with open(shader_path, encoding="utf-8") as f:
+            return f'version = "{MODEL_VERSION}";' in f.read()
+    except OSError:
+        return False
+
+
+def write_cells(out_dir, mapping):
+    """Adds the cells of this run to the list of all baked cells (cells.json,
+    kept over runs: baking Vivec after Caldera keeps Caldera) and writes
+    cells.lua from it.  Cells whose shader file is gone are dropped.
+    Returns the full mapping (cell name -> shader)."""
+    import json
+    sdir = os.path.join(out_dir, "scripts", "interiorgi")
+    os.makedirs(sdir, exist_ok=True)
+    reg_path = os.path.join(out_dir, "cells.json")
+    reg = {}
+    if os.path.exists(reg_path):
+        with open(reg_path, encoding="utf-8") as f:
+            reg = json.load(f)
+    # cells baked before (by an older baker, or by a run whose list was
+    # lost): every cell shader names its cell in its description
+    sh_dir = os.path.join(out_dir, "shaders")
+    known = set(reg.values())
+    for p in glob.glob(os.path.join(sh_dir, "igi_*.omwfx")):
+        sh = os.path.splitext(os.path.basename(p))[0]
+        if sh in known or sh.startswith("igi_ext_") or sh in ("igi_exposure", "igi_flicker"):
+            continue
+        with open(p, encoding="utf-8") as f:
+            m = re.search(r'description = "Baked physical interior lighting: (.*)";', f.read())
+        if m:
+            reg.setdefault(m.group(1).lower(), sh)
+    for cell, sh in mapping.items():
+        reg[cell.lower()] = sh
+    reg = {c: sh for c, sh in reg.items()
+           if os.path.exists(os.path.join(out_dir, "shaders", sh + ".omwfx"))}
+    with open(reg_path, "w", encoding="utf-8") as f:
+        json.dump(reg, f, indent=1, ensure_ascii=False)
+    lines = ["-- generated: interior cell name (lower case) -> post shader", "return {"]
+    for cell, sh in sorted(reg.items()):
+        key = cell.lower().replace("\\", "\\\\").replace('"', '\\"')
+        lines.append(f'    ["{key}"] = "{sh}",')
+    lines.append("}")
+    with open(os.path.join(sdir, "cells.lua"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    return reg
+
+
+def write_lua(out_dir, mapping, records=None):
+    sdir = os.path.join(out_dir, "scripts", "interiorgi")
+    os.makedirs(sdir, exist_ok=True)
+    full = write_cells(out_dir, mapping)
+    # light record id -> flicker type, from the records before InteriorGI.esp
+    # removes the flags (the script needs it to find flickering lights)
+    fl = ["-- generated: light record id (lower case) -> flicker type", "-- 1 flicker, 2 slow flicker, 3 pulse, 4 slow pulse", "return {"]
+    for r in sorted((records or {}).values(), key=lambda r: r["id"].lower()):
+        if r.get("type") != "Light":
+            continue
+        ft = flicker_type(r.get("data", {}).get("flags", ""))
+        if ft:
+            key = r["id"].lower().replace("\\", "\\\\").replace('"', '\\"')
+            fl.append(f'    ["{key}"] = {ft},')
+    fl.append("}")
+    with open(os.path.join(sdir, "flicker.lua"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(fl) + "\n")
+    write_flicker_shader(out_dir)
+    # eye adaptation, used everywhere (static file)
+    sh_dir = os.path.join(out_dir, "shaders")
+    os.makedirs(sh_dir, exist_ok=True)
+    with open(os.path.join(HERE, "exposure.omwfx"), encoding="utf-8") as src:
+        exp_src = src.read()
+    with open(os.path.join(sh_dir, "igi_exposure.omwfx"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(exp_src)
+    write_exterior_default(out_dir)
+    with open(os.path.join(HERE, "player.lua"), encoding="utf-8") as src:
+        player = src.read()
+    with open(os.path.join(sdir, "player.lua"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(player)
+    write_scripts(out_dir)
+    copy_l10n(out_dir)
+    return full
+
+
+SCRIPTS = ("player.lua", "moons.lua", "moonmath.lua")
+
+
+def copy_luts(out_dir):
+    """colour grading LUTs used by igi_exposure (fit_lut.py)"""
+    src = os.path.join(HERE, "luts")
+    dst = os.path.join(out_dir, "textures", "interiorgi")
+    os.makedirs(dst, exist_ok=True)
+    for fn in os.listdir(src):
+        if fn.endswith(".dds"):
+            with open(os.path.join(src, fn), "rb") as f:
+                b = f.read()
+            with open(os.path.join(dst, fn), "wb") as f:
+                f.write(b)
+
+
+def write_scripts(out_dir):
+    """player.lua (cell shaders, settings), moons.lua + moonmath.lua (night
+    light from the moons) and their registration"""
+    sdir = os.path.join(out_dir, "scripts", "interiorgi")
+    os.makedirs(sdir, exist_ok=True)
+    for fn in SCRIPTS:
+        with open(os.path.join(HERE, fn), encoding="utf-8") as src:
+            t = src.read()
+        with open(os.path.join(sdir, fn), "w", encoding="utf-8", newline="\n") as f:
+            f.write(t)
+    with open(os.path.join(out_dir, "InteriorGI.omwscripts"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("PLAYER: scripts/interiorgi/player.lua\nPLAYER: scripts/interiorgi/moons.lua\n")
+    copy_luts(out_dir)
+
+
+def copy_l10n(out_dir):
+    """texts of the in-game settings page"""
+    src = os.path.join(HERE, "l10n", "InteriorGI")
+    dst = os.path.join(out_dir, "l10n", "InteriorGI")
+    os.makedirs(dst, exist_ok=True)
+    for fn in os.listdir(src):
+        with open(os.path.join(src, fn), encoding="utf-8") as f:
+            t = f.read()
+        with open(os.path.join(dst, fn), "w", encoding="utf-8", newline="\n") as f:
+            f.write(t)
+
+
+# --------------------------------------------------------------------------
+# ESP: interior sunlight off (it is light that comes from nowhere)
+# --------------------------------------------------------------------------
+def write_esp(out_dir, cells, masters, tes3conv=None, records=None, encoding="win1252", flames_over=None):
+    """cells: interior cell records that were baked (their header is copied
+    with the sunlight set to zero, no references: OpenMW keeps the masters'
+    references).  Light records with flicker/pulse flags are copied with
+    those flags removed (engine flicker off).  masters: [(name, size)]."""
+    import tes3
+    out_cells = [c for c in cells if c.get("raw_header")]
+    lights = []
+    strip = 0x008 | 0x040 | 0x080 | 0x100
+    for r in (records or {}).values():
+        if r.get("type") != "Light" or "raw" not in r:
+            continue
+        bits = r["data"]["flag_bits"]
+        fo = (flames_over or {}).get(r["id"].lower())
+        if bits & strip or fo:
+            r2 = dict(r)
+            r2["data"] = dict(r["data"], flag_bits=bits & ~strip)
+            if fo:   # physical flame (flames.py): radius and colour for the engine
+                r2["data"]["radius_new"], r2["data"]["color_new"] = fo
+            lights.append(r2)
+    tes3.write_plugin(os.path.join(out_dir, "InteriorGI.esp"), masters, out_cells, lights,
+                      "InteriorGI", "Interior sunlight set to zero, engine light flicker off, physical flames (InteriorGI).",
+                      encoding)
+
+
+# --------------------------------------------------------------------------
+# exteriors
+# --------------------------------------------------------------------------
+EXT_TEMPLATE = open(os.path.join(HERE, "ext_template.omwfx"), encoding="utf-8").read()
+LUM = np.array([0.2126, 0.7152, 0.0722], np.float32)
+
+
+def exterior_name(region):
+    slug = re.sub(r"[^a-z0-9]+", "_", region.lower()).strip("_")[:40]
+    h = hashlib.md5(("ext:" + region.lower()).encode("utf-8")).hexdigest()[:8]
+    return f"igi_ext_{slug}_{h}"
+
+
+def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, name=None, hres=None):
+    """Volumes: 0 sky visibility L1 (c0 carries the probe state), 1 sky bounce
+    luminance L1, 2 sky bounce colour, 3 sun bounce colour, 4.. sun bounce
+    luminance L1 per sun position."""
+    name = name or exterior_name(region)
+    tex_dir = os.path.join(out_dir, "textures", "interiorgi")
+    sh_dir = os.path.join(out_dir, "shaders")
+    os.makedirs(tex_dir, exist_ok=True)
+    os.makedirs(sh_dir, exist_ok=True)
+    valid = res["valid"]
+    filled = res["filled"]
+    vsky = res["vsky"].astype(np.float32).copy()             # (X,Y,Z,4)
+    ssky = res["ssky"].astype(np.float32)                    # (X,Y,Z,3,4)
+    sun = res["sun"].astype(np.float32)                      # (X,Y,Z,K,3,4)
+    K = sun.shape[3]
+    bsky = ssky - vsky[..., None, :]
+    bsky_l = np.einsum("c,xyzcj->xyzj", LUM, bsky)
+    ch_sky = np.ones(valid.shape + (4,), np.float32)
+    ch_sky[..., :3] = bsky[..., :, 0] / np.maximum(bsky_l[..., 0:1], 1e-6)
+    sun_l = np.einsum("c,xyzkcj->xyzkj", LUM, sun)
+    ch_sun = np.ones(valid.shape + (4,), np.float32)
+    tot = sun[..., :, :, 0].sum(3)                           # (X,Y,Z,3)
+    ch_sun[..., :3] = tot / np.maximum(sun_l[..., 0].sum(3)[..., None], 1e-6)
+    ch_sky[..., :3] = np.where(bsky_l[..., 0:1] > 1e-6, ch_sky[..., :3], 1.0)
+    ch_sun[..., :3] = np.where(sun_l[..., 0].sum(3)[..., None] > 1e-6, ch_sun[..., :3], 1.0)
+    c0 = np.abs(vsky[..., 0]) + 1e-6
+    vsky[..., 0] = np.where(valid > 0, c0, np.where(filled, -c0, -60000.0))
+    vols = [vsky, bsky_l, ch_sky, ch_sun] + [sun_l[..., k, :] for k in range(K)]
+    # direct sun visibility of the cell (for leaves), 4 sun positions per volume
+    dsun = res.get("dsun")
+    if dsun is None:
+        dsun = np.ones(valid.shape + (K,), np.float32)
+    ND = (K + 3) // 4
+    dpad = np.ones(valid.shape + (ND * 4,), np.float32)
+    dpad[..., :K] = dsun
+    vols += [dpad[..., 4 * j:4 * j + 4] for j in range(ND)]
+    # offset of probes moved out of walls, in units of the spacing
+    poff = res.get("poff")
+    if poff is None:
+        poff = np.zeros(valid.shape + (4,), np.float32)
+    vols.append(poff.astype(np.float32))
+    poff_tex = 4 + K + ND
+    ind, packed, info = pack_bricks(vols, valid, filled, res["vis"], state_vol=0)
+    samplers = []
+
+    def add_sampler(sampler, fn, v):
+        write_dds_volume_rgba16f(os.path.join(tex_dir, fn), v)
+        samplers.append(
+            f"sampler_3d {sampler} {{\n"
+            f"    source = \"textures/interiorgi/{fn}\";\n"
+            f"    min_filter = nearest;\n    mag_filter = nearest;\n"
+            f"    wrap_s = clamp_to_edge;\n    wrap_t = clamp_to_edge;\n    wrap_r = clamp_to_edge;\n}}\n")
+
+    add_sampler("igiInd", f"{name}_ind.dds", ind)
+    for k, v in enumerate(packed[:-1]):
+        add_sampler(f"igiTex{k}", f"{name}_{k}.dds", v)
+    add_sampler("igiVis", f"{name}_vis.dds", packed[-1])
+    # horizon maps (baked sun shadows), see horizon.py
+    hconst = dict(HORIZON="0", HORIGIN="vec3(0.0)", HSPACING="1.0", HDIMS="vec3(1.0)", HBDIMS="vec3(1.0)",
+                  HADIMS="vec3(1.0)", HNSTEP="31.0")
+    if hres is not None and len(hres["idx"]):
+        import horizon
+        hind, hatl, hinfo = horizon.pack(hres)
+        for sname, fn, v in (("igiHInd", f"{name}_hind.dds", hind), ("igiHor", f"{name}_hor.dds", hatl)):
+            write_dds_volume_rgba8(os.path.join(tex_dir, fn), v)
+            samplers.append(
+                f"sampler_3d {sname} {{\n"
+                f"    source = \"textures/interiorgi/{fn}\";\n"
+                f"    min_filter = nearest;\n    mag_filter = nearest;\n"
+                f"    wrap_s = clamp_to_edge;\n    wrap_t = clamp_to_edge;\n    wrap_r = clamp_to_edge;\n}}\n")
+        hconst = dict(HORIZON="1", HORIGIN=f"vec3({hres['origin'][0]:.2f}, {hres['origin'][1]:.2f}, {hres['origin'][2]:.2f})",
+                      HSPACING=f"{hres['spacing']:.4f}",
+                      HDIMS="vec3({:.1f}, {:.1f}, {:.1f})".format(*[float(x) for x in hres["dims"]]),
+                      HBDIMS="vec3({:.1f}, {:.1f}, {:.1f})".format(*[float(x) for x in hinfo["bdims"]]),
+                      HADIMS="vec3({:.1f}, {:.1f}, {:.1f})".format(*[float(x) for x in hinfo["adims"]]),
+                      HNSTEP=f"{float(horizon.NSTEP):.1f}")
+        print(f"  horizon: {len(hres['idx'])} points, atlas {tuple(hinfo['adims'])}")
+    fetch = "\n".join(f"        if (k == {k}) return omw_Texture3D(igiTex{4 + k}, t);" for k in range(K))
+    comps = "xyzw"
+    dfetch = "\n".join(f"        if (k == {k}) return omw_Texture3D(igiTex{4 + K + k // 4}, t).{comps[k % 4]};" for k in range(K))
+    o = res["origin"]
+    vec = lambda a: f"vec3({float(a[0]):.4f}, {float(a[1]):.4f}, {float(a[2]):.4f})"  # noqa: E731
+    text = EXT_TEMPLATE.replace("@SAMPLERS@", "\n".join(samplers))
+    text = text.replace("@SUNFETCH@", fetch)
+    text = text.replace("@DSUNFETCH@", dfetch)
+    text = text.replace("@POFFTEX@", f"igiTex{poff_tex}")
+    text = text.replace("@REGION@", region.replace('"', "'"))
+    text = text.replace("@ORIGIN@", vec(o))
+    text = text.replace("@SPACING@", f"{res['spacing']:.4f}")
+    text = text.replace("@DIMS@", vec(res["dims"]))
+    text = text.replace("@BDIMS@", vec(info["bricks"]))
+    text = text.replace("@ADIMS@", vec(info["atlas"]))
+    text = text.replace("@BRICK@", f"{float(BRICK):.1f}")
+    text = text.replace("@NSUN@", f"{float(K):.1f}")
+    text = text.replace("@MATCHSUN@", "true" if match_sun else "false")
+    text = text.replace("@VERSION@", MODEL_VERSION)
+    text = text.replace("@GLOBAL@", "true" if global_shader else "false")
+    for k_, v_ in hconst.items():
+        text = text.replace("@" + k_ + "@", v_)
+    print(f"  stored {info['kept']} bricks, atlas {tuple(info['atlas'])}")
+    with open(os.path.join(sh_dir, name + ".omwfx"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    lo = res["origin"]
+    hi = res["origin"] + (np.array(res["dims"]) - 1) * res["spacing"]
+    return name, (float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1]))
+
+
+EXT_DEFAULT = "igi_ext_sky"
+
+
+def write_exterior_default(out_dir, K=9, match_sun=True):
+    """Shader for exteriors without baked probes: the same lighting model
+    (sky light from the sky colour, open sky, ground albedo 0.2), no probes."""
+    X, Y, Z = 2, 2, 2
+    res = dict(origin=np.array([-1e7, -1e7, -1e7]), spacing=1.0, dims=np.array([X, Y, Z]),
+               valid=np.zeros((X, Y, Z), np.uint8), filled=np.zeros((X, Y, Z), bool),
+               vis=np.full((X, Y, Z, 64), 2.0, np.float32),
+               vsky=np.zeros((X, Y, Z, 4), np.float32), ssky=np.zeros((X, Y, Z, 3, 4), np.float32),
+               sun=np.zeros((X, Y, Z, K, 3, 4), np.float32))
+    return write_exterior(out_dir, "open sky (no probes)", res, match_sun, global_shader=True, name=EXT_DEFAULT)

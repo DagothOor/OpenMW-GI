@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+# portable Python of the release package
+python/
+# per-user settings of the GUI
+baker/gui_settings.json

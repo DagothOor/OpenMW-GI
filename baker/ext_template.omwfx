@@ -1,0 +1,977 @@
+@SAMPLERS@
+uniform_float uContactLength {
+    default = 64.0;
+    min = 0.0;
+    max = 512.0;
+    step = 8.0;
+    static = false;
+    description = "Screen space shadows: how far the ray goes towards the light (game units), 0 = off. Default = probe spacing.";
+}
+
+uniform_float uContactThickness {
+    default = 16.0;
+    min = 2.0;
+    max = 200.0;
+    step = 2.0;
+    static = false;
+    description = "Screen space shadows: assumed thickness of objects (game units).";
+}
+
+uniform_float uShadowSoft {
+    default = 0.002;
+    min = 0.0;
+    max = 0.02;
+    step = 0.0005;
+    static = true;
+    description = "Sun shadow edge softening: radius as share of the distance from the camera (the engine's shadow map texels grow with distance; 0.002 ~ 2 texels of a 2048 map). 0 = off.";
+}
+
+uniform_float uShadowSoftMin {
+    default = 4.0;
+    min = 0.0;
+    max = 64.0;
+    step = 1.0;
+    static = true;
+    description = "Sun shadow edge softening: smallest radius (game units).";
+}
+
+uniform_float uHorizonShadows {
+    default = 1.0;
+    min = 0.0;
+    max = 4.0;
+    step = 1.0;
+    static = false;
+    description = "Baked sun shadows (horizon maps, bake_exteriors --horizon-spacing): 4 = debug view of the moons (blue = Masser lights, red = Secunda lights, dark = shadow), 3 = debug view (grey = baked sun visibility, red = no data), 0 = off, 1 = beyond the engine's shadow distance only, 2 = everywhere instead of the engine's shadow map (for engine shadows off: weak PCs, Steam Deck; moving things keep the screen space shadows only).";
+}
+
+uniform_float uContactLamps {
+    default = 32.0;
+    min = 0.0;
+    max = 256.0;
+    step = 4.0;
+    static = false;
+    description = "Screen space shadows of lamps: ray length (game units), 0 = off.";
+}
+
+uniform_float uShadowDistance {
+    default = 2048.0;
+    min = 1024.0;
+    max = 32768.0;
+    step = 256.0;
+    static = false;
+    description = "Set equal to [Shadows] maximum shadow map distance. Farther than ~85 % of it the engine's shadows fade out; there the baked sun visibility of the probes takes over.";
+}
+
+uniform_float uLeafTransmission {
+    default = 0.8;
+    min = 0.0;
+    max = 1.5;
+    step = 0.05;
+    static = true;
+    description = "Leaves: light let through a leaf, as share of the light it reflects. Measured green leaves in visible light: about 0.7..1 (leaf optics model PROSPECT, Jacquemoud & Baret). 0 = opaque leaves.";
+}
+
+uniform_float uSkyLight {
+    default = 1.0;
+    min = 0.0;
+    max = 2.0;
+    step = 0.05;
+    static = true;
+    description = "Sky light = sky colour times this. 1 = physical (a white surface under open sky is as bright as the sky).";
+}
+
+uniform_float uMoonMode {
+    default = 0.0;
+    min = 0.0;
+    max = 1.0;
+    static = false;
+    description = "Set to 1 by scripts/interiorgi/moons.lua: night light from the real moons. 0 = the engine's night light.";
+}
+
+uniform_vec4 uMasser {
+    default = vec4(0.0, 0.0, 1.0, 0.0);
+    min = vec4(-2.0, -2.0, -2.0, 0.0);
+    max = vec4(2.0, 2.0, 2.0, 4.0);
+    static = false;
+    description = "moons.lua: direction towards Masser (xyz), its light relative to a full Masser (w).";
+}
+
+uniform_vec4 uSecunda {
+    default = vec4(0.0, 0.0, 1.0, 0.0);
+    min = vec4(-2.0, -2.0, -2.0, 0.0);
+    max = vec4(2.0, 2.0, 2.0, 4.0);
+    static = false;
+    description = "moons.lua: direction towards Secunda (xyz), its light relative to a full Masser (w).";
+}
+
+uniform_vec4 uMasserArc {
+    default = vec4(0.0, 0.0, 1.0, 0.0);
+    min = vec4(-2.0, 0.0, 0.0, 0.0);
+    max = vec4(2.0, 8.0, 1.0, 4.0);
+    static = false;
+    description = "moons.lua: Masser on the baked arc, match sunlight to sun off: orbit, spread (steps), dome share.";
+}
+
+uniform_vec4 uMasserArcM {
+    default = vec4(0.0, 0.0, 1.0, 0.0);
+    min = vec4(-2.0, 0.0, 0.0, 0.0);
+    max = vec4(2.0, 8.0, 1.0, 4.0);
+    static = false;
+    description = "moons.lua: Masser on the baked arc, match sunlight to sun on: orbit, spread (steps), dome share.";
+}
+
+uniform_vec4 uSecundaArc {
+    default = vec4(0.0, 0.0, 1.0, 0.0);
+    min = vec4(-2.0, 0.0, 0.0, 0.0);
+    max = vec4(2.0, 8.0, 1.0, 4.0);
+    static = false;
+    description = "moons.lua: Secunda on the baked arc, match sunlight to sun off: orbit, spread (steps), dome share.";
+}
+
+uniform_vec4 uSecundaArcM {
+    default = vec4(0.0, 0.0, 1.0, 0.0);
+    min = vec4(-2.0, 0.0, 0.0, 0.0);
+    max = vec4(2.0, 8.0, 1.0, 4.0);
+    static = false;
+    description = "moons.lua: Secunda on the baked arc, match sunlight to sun on: orbit, spread (steps), dome share.";
+}
+
+uniform_float uMoonLight {
+    default = 1.0;
+    min = 0.0;
+    max = 3.0;
+    step = 0.05;
+    static = true;
+    description = "Moonlight: light of a full Masser in a clear sky, as share of the weather's night light colour. Secunda and the phases scale from it; no moon in the sky = no direct light, only the sky.";
+}
+
+uniform_float uDebug {
+    default = 0.0;
+    min = 0.0;
+    max = 9.0;
+    step = 1.0;
+    static = false;
+    description = "Diagnostic view, not for playing (set from the game: Options, Scripts, InteriorGI). 0 = normal. 4 = final factor on the engine lighting. 5 = baked bounced light (sun and sky). 9 = the engine's lighting alone, to compare.";
+}
+
+uniform_float uStrength {
+    default = 1.0;
+    min = 0.0;
+    max = 1.0;
+    step = 0.05;
+    static = true;
+    description = "0 = engine lighting, 1 = baked sky visibility and bounces.";
+}
+
+
+fragment main {
+    // Exterior GI for "@REGION@" (generated, do not edit by hand)
+    //
+    // The InteriorGI core shaders light a pixel with
+    //   L_eng = A * hemi(n) + sun * cos * S + lamps
+    // (A = weather ambient taken as sky irradiance on an open upward surface,
+    //  hemi = open sky + ground of albedo 0.2, S = engine sun shadow, which the
+    //  core shaders store in the length of the normal).  With the probes:
+    //   E = A * (Vsky(n) + Bsky(n)) + sun * Bsun(n, sun position) + sun * cos * S + lamps
+    // Vsky = sky actually visible, Bsky / Bsun = baked bounces of sky and sun
+    // light.  Every lit pixel is multiplied by (E / L_eng)^(1/2.2).
+
+    omw_In vec2 omw_TexCoord;
+    // headroom of the InteriorGI core shaders (fog.glsl): the frame is drawn
+    // 2 EV darker, so the fog colour in it is too.  Must match fog.glsl.
+    #define IGI_HEADROOM 0.5325
+
+    const vec3 GRID_ORIGIN = @ORIGIN@;
+    const float GRID_SPACING = @SPACING@;
+    const vec3 GRID_DIMS = @DIMS@;
+    const vec3 BRICK_DIMS = @BDIMS@;
+    const vec3 ATLAS_DIMS = @ADIMS@;
+    const float BRICK = @BRICK@;
+    const float NSUN = @NSUN@;          // sun positions baked, orbit -1..1
+    const bool MATCH_SUN = @MATCHSUN@;  // [Shaders] match sunlight to sun at bake time
+    const float GROUND_ALBEDO = 0.2;
+    const bool GLOBAL = @GLOBAL@;       // no probes: every exterior pixel, open sky model
+    // horizon maps (baked sun shadows, horizon.py)
+    #define IGI_HORIZON @HORIZON@
+    const vec3 HOR_ORIGIN = @HORIGIN@;
+    const float HOR_SPACING = @HSPACING@;
+    const vec3 HOR_DIMS = @HDIMS@;
+    const vec3 HOR_BDIMS = @HBDIMS@;
+    const vec3 HOR_ADIMS = @HADIMS@;
+    const float HOR_NSTEP = @HNSTEP@;
+    const float HBR = 4.0;
+
+    float quickstep(float x)
+    {
+        x = clamp(x, 0.0, 1.0);
+        x = 1.0 - x * x;
+        x = 1.0 - x * x;
+        return x;
+    }
+
+    vec4 locate(vec3 cc, out vec3 a)
+    {
+        vec3 b = floor(cc / BRICK);
+        vec4 ind = omw_Texture3D(igiInd, (b + 0.5) / BRICK_DIMS);
+        a = ind.xyz * BRICK + (cc - b * BRICK);
+        return vec4((a + 0.5) / ATLAS_DIMS, ind.w);
+    }
+
+    const float OCT = 8.0;
+    const float VIS_SOFT = 0.15;
+
+    float visTexel(vec3 a, vec2 tc, float d)
+    {
+        float row = floor(tc.y * 0.25);
+        vec3 vt = vec3(a.x * OCT + tc.x + 0.5, a.y * OCT * 0.25 + row + 0.5, a.z + 0.5)
+                  / (ATLAS_DIMS * vec3(OCT, OCT * 0.25, 1.0));
+        vec4 m4 = omw_Texture3D(igiVis, vt);
+        float ch = tc.y - row * 4.0;
+        float mean = ch < 0.5 ? m4.x : (ch < 1.5 ? m4.y : (ch < 2.5 ? m4.z : m4.w));
+        return smoothstep(0.0, 1.0, (mean + VIS_SOFT - d) / (2.0 * VIS_SOFT));
+    }
+
+    float visWeight(vec3 a, vec3 off)
+    {
+        float d = length(off);
+        if (d < 1e-3)
+            return 1.0;
+        vec3 v = off / d;
+        vec2 o = v.xy / (abs(v.x) + abs(v.y) + abs(v.z));
+        if (v.z < 0.0)
+            o = (1.0 - abs(o.yx)) * vec2(o.x >= 0.0 ? 1.0 : -1.0, o.y >= 0.0 ? 1.0 : -1.0);
+        vec2 f = (o * 0.5 + 0.5) * OCT - 0.5;
+        vec2 t0 = floor(f);
+        vec2 al = f - t0;
+        d /= GRID_SPACING;
+        float acc = 0.0;
+        for (int j = 0; j < 4; ++j)
+        {
+            vec2 oj = vec2(float(j - (j / 2) * 2), float(j / 2));
+            vec2 tc = clamp(t0 + oj, 0.0, OCT - 1.0);
+            vec2 wb2 = mix(1.0 - al, al, oj);
+            acc += wb2.x * wb2.y * visTexel(a, tc, d);
+        }
+        return max(acc, 1e-4);
+    }
+
+    float l1(vec4 c, vec3 n) { return c.x + dot(c.yzw, n); }
+
+    // baked sun bounce (luminance L1) for sun position k
+    vec4 sunCoef(int k, vec3 t)
+    {
+@SUNFETCH@
+        return vec4(0.0);
+    }
+
+    // direct sun visibility of the probe's cell for sun position k (leaves)
+    float dsunVis(int k, vec3 t)
+    {
+@DSUNFETCH@
+        return 1.0;
+    }
+
+    // probe data at P: sky visibility, sky bounce (rgb), sun bounce (rgb),
+    // direct sun visibility of the cell (for leaves)
+    void sampleProbes(vec3 P, vec3 N, int k0, int k1, float kf,
+                      out float vsky, out vec3 bsky, out vec3 bsun, out float dvis, out float found)
+    {
+        vec3 q = (P + N * 0.3 * GRID_SPACING - GRID_ORIGIN) / GRID_SPACING;
+        vec3 i0 = floor(q);
+        vec3 f = q - i0;
+        float aV[2]; vec3 aB[2]; vec3 aS[2]; float aD[2]; float ws[2];
+        for (int s = 0; s < 2; ++s)
+        {
+            aV[s] = 0.0; aB[s] = vec3(0.0); aS[s] = vec3(0.0); aD[s] = 0.0; ws[s] = 0.0;
+        }
+        for (int c = 0; c < 8; ++c)
+        {
+            vec3 o = vec3(float(c - (c / 2) * 2), float((c / 2) - (c / 4) * 2), float(c / 4));
+            vec3 cc = i0 + o;
+            if (any(lessThan(cc, vec3(0.0))) || any(greaterThanEqual(cc, GRID_DIMS)))
+                continue;
+            vec3 a;
+            vec4 loc = locate(cc, a);
+            if (loc.w < 0.5)
+                continue;
+            vec3 t = loc.xyz;
+            vec4 v = omw_Texture3D(igiTex0, t);
+            if (v.x < -30000.0)
+                continue;
+            int s = v.x < 0.0 ? 1 : 0;
+            v.x = abs(v.x) - 1e-6;
+            vec3 tw = mix(1.0 - f, f, o);
+            float w = tw.x * tw.y * tw.z;
+            // probes stuck in walls were moved by the baker into free space
+            vec3 pp = GRID_ORIGIN + (cc + omw_Texture3D(@POFFTEX@, t).xyz) * GRID_SPACING;
+            vec3 toProbe = pp - P;
+            float fa = 0.5 * (dot(normalize(toProbe + 1e-6), N) + 1.0);
+            w *= fa * fa + 0.02;
+            if (s == 0)
+                w *= visWeight(a, P + N * 0.3 * GRID_SPACING - pp);
+            float bl = max(l1(omw_Texture3D(igiTex1, t), N), 0.0);
+            vec3 chSky = omw_Texture3D(igiTex2, t).rgb;
+            vec3 chSun = omw_Texture3D(igiTex3, t).rgb;
+            float sl = mix(max(l1(sunCoef(k0, t), N), 0.0), max(l1(sunCoef(k1, t), N), 0.0), kf);
+            aV[s] += w * max(l1(v, N), 0.0);
+            aB[s] += w * bl * chSky;
+            aS[s] += w * sl * chSun;
+            aD[s] += w * mix(dsunVis(k0, t), dsunVis(k1, t), kf);
+            ws[s] += w;
+        }
+        int u = ws[0] > 1e-6 ? 0 : 1;
+        found = ws[u] > 0.0 ? 1.0 : 0.0;
+        if (ws[u] > 0.0)
+        {
+            vsky = aV[u] / ws[u];
+            bsky = aB[u] / ws[u];
+            bsun = aS[u] / ws[u];
+            dvis = aD[u] / ws[u];
+        }
+        else
+        {
+            vsky = 0.0; bsky = vec3(0.0); bsun = vec3(0.0); dvis = 1.0;
+        }
+    }
+
+    // Screen space shadow: march from P towards the light over CONTACT_LEN
+    // and test the depth buffer.  Catches what the baked shadows cannot:
+    // NPCs, creatures, moved items, details below the shadow map resolution.
+    // A sample counts as occluder if the visible surface there lies in front
+    // of the ray by less than CONTACT_THICKNESS (screen space cannot see how
+    // thick things are).
+    // Screen space contact shadow (v3, restored: see design doc 10).  March
+    // from P towards the light through the depth buffer over the given length.
+    // 20 steps at FIXED positions, denser near P; a thin penumbra cone (0.018
+    // rad) spreads them over the width of the light; every blocking step adds
+    // to occ, weighted by smooth fades on the thickness and towards the end of
+    // the ray, and visibility is exp(-0.65 occ): soft edge, full depth.
+    // rnd only rotates the cone's spiral (it is tied to the surface, so it
+    // does not swim); it never moves the steps (that was the speckle).
+    float contactShadow(vec3 P, vec3 N, vec3 l, float len, float rnd)
+    {
+        if (len <= 1.0)
+            return 1.0;
+        float zp = -(omw.viewMatrix * vec4(P, 1.0)).z;
+        vec3 startW = P + N * max(0.5, 0.001 * zp);
+        vec3 t1 = normalize(abs(l.z) < 0.9 ? cross(l, vec3(0.0, 0.0, 1.0)) : cross(l, vec3(1.0, 0.0, 0.0)));
+        vec3 t2 = cross(l, t1);
+        mat4 vp = omw.projectionMatrix * omw.viewMatrix;
+        float rot = rnd * 6.2831853;
+        float occ = 0.0;
+        for (int k = 0; k < 20; ++k)
+        {
+            float s = (float(k) + 0.5) / 20.0;
+            float t = mix(s, s * s, 0.35) * len;
+            // 3D penumbra cone (0.018 rad ~ 1 deg): spreads the 20 samples over
+            // the width of the light, so edges come out soft instead of binary.
+            // The spiral is still rotated per pixel - that is quasi uniform and
+            // does not change which depths are sampled; only the ORDER of the
+            // steps used to follow a per-pixel random number, and that is what
+            // made each pixel pick a different subset and flicker (the speckle).
+            float a = float(k) * 2.39996323 + rot;
+            vec3 Q = startW + l * t + (t1 * cos(a) + t2 * sin(a)) * (0.018 * t);
+            vec4 clip = vp * vec4(Q, 1.0);
+            if (clip.w <= 0.0)
+                break;
+            vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+            if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
+                break;
+            float zq = -(omw.viewMatrix * vec4(Q, 1.0)).z;
+            vec3 Ps = omw_GetWorldPosFromUV(uv);
+            float zs = -(omw.viewMatrix * vec4(Ps, 1.0)).z;
+            float dz = zq - zs;
+            float minDz = max(0.35, 0.001 * zq);
+            float maxDz = min(uContactThickness, 2.5 + 0.45 * t);
+            if (dz <= minDz || dz >= maxDz)
+                continue;
+            vec3 dS = Ps - startW;
+            float along = dot(dS, l);
+            float perp = length(dS - l * along);
+            if (along <= 0.2 || along >= len || perp >= uContactThickness)
+                continue;
+            float thickFade = smoothstep(maxDz, maxDz * 0.4, dz) * smoothstep(uContactThickness, uContactThickness * 0.4, perp);
+            float endFade = 1.0 - smoothstep(0.75, 1.0, t / len);
+            occ += thickFade * endFade;
+        }
+        return exp(-occ * 0.65);
+    }
+
+
+
+    float clearSkyRatio(float s)
+    {
+        float el = max(degrees(asin(clamp(s, -1.0, 1.0))), 5.0);
+        float z = 90.0 - el;
+        float cz = cos(radians(z));
+        float am = 1.0 / (cz + 0.50572 * pow(96.07995 - z, -1.6364));
+        float dni = 1353.0 * pow(0.7, pow(am, 0.678));
+        float ghi = 1098.0 * cz * exp(-0.057 / cz);
+        float dhi = max(ghi - dni * cz, 1.0);
+        return dni / dhi;
+    }
+
+    // Distance from P towards the sun to the first thing in front of the
+    // ray on the screen (any thickness), up to maxLen: the occluder that
+    // casts the shadow, for the width of the penumbra.
+    // one bit of a horizon texel (v = texel * 255, rounded): sun position k
+    float horBit(vec4 v, float k)
+    {
+        float c = k < 8.0 ? v.r : (k < 16.0 ? v.g : (k < 24.0 ? v.b : v.a - 128.0));
+        float b = k - 8.0 * min(floor(k / 8.0), 3.0);
+        return mod(floor(c / exp2(b) + 0.001), 2.0);
+    }
+
+    // Baked sun shadow for the current sun orbit: every grid point keeps one
+    // bit per sun position along the orbit (sun visible or not); the bits of
+    // the two positions around the current one are blended, and the 8 points
+    // around P (moved off the surface along N) are interpolated.  Points on
+    // the other side of the surface are left out (no light through walls).
+    float horizonShadow(vec3 P, vec3 N, float orbit, float spread, float domeShare, out float found)
+    {
+        found = 0.0;
+#if IGI_HORIZON
+        vec3 q = (P + N * (0.5 * HOR_SPACING) - HOR_ORIGIN) / HOR_SPACING;
+        vec3 b0 = floor(q);
+        vec3 f = q - b0;
+        float ks = clamp(orbit * 0.5 + 0.5, 0.0, 1.0) * (HOR_NSTEP - 1.0);
+        float k0 = min(floor(ks), HOR_NSTEP - 2.0);
+        float kf = smoothstep(0.0, 1.0, ks - k0);
+        float sum = 0.0;
+        float wsum = 0.0;
+        // Derivatives of the reconstructed field, used below to measure the
+        // distance to the shadow edge in game units instead of in field units.
+        float gx = 0.0;
+        float gy = 0.0;
+        float gz = 0.0;
+        for (int c = 0; c < 8; ++c)
+        {
+            vec3 o = vec3(float(c - (c / 2) * 2), float(c / 2 - (c / 4) * 2), float(c / 4));
+            vec3 g = b0 + o;
+            if (any(lessThan(g, vec3(0.0))) || any(greaterThanEqual(g, HOR_DIMS)))
+                continue;
+            vec3 w3 = mix(1.0 - f, f, o);
+            // Corners behind the point's tangent plane say nothing about the light
+            // reaching it; the weight falls off over one cell.
+            float nw = clamp(dot(HOR_ORIGIN + g * HOR_SPACING - P, N) / HOR_SPACING + 0.25, 0.0, 1.0);
+            float w = w3.x * w3.y * w3.z * nw;
+            if (w <= 0.0)
+                continue;
+            vec3 br = floor(g / HBR);
+            vec4 ind = omw_Texture3D(igiHInd, (br + 0.5) / HOR_BDIMS);
+            if (ind.w < 0.5)
+                continue;
+            vec3 a = floor(ind.xyz * 255.0 + 0.5) * HBR + (g - br * HBR);
+            vec4 v = floor(omw_Texture3D(igiHor, (a + 0.5) / HOR_ADIMS) * 255.0 + 0.5);
+            if (v.a < 128.0)
+                continue;   // no data (inside a wall)
+            float sv = mix(horBit(v, k0), horBit(v, k0 + 1.0), kf);
+            if (spread > 0.05)
+            {
+                // Weather: the wider the sun's disc (clouds), the more of the arc
+                // counts.  This is the physical penumbra of the light source.
+                float s1 = horBit(v, clamp(floor(ks - spread + 0.5), 0.0, HOR_NSTEP - 1.0));
+                float s2 = horBit(v, clamp(floor(ks + spread + 0.5), 0.0, HOR_NSTEP - 1.0));
+                float s3 = horBit(v, clamp(floor(ks - 2.0 * spread + 0.5), 0.0, HOR_NSTEP - 1.0));
+                float s4 = horBit(v, clamp(floor(ks + 2.0 * spread + 0.5), 0.0, HOR_NSTEP - 1.0));
+                sv = 0.36 * sv + 0.22 * (s1 + s2) + 0.10 * (s3 + s4);
+            }
+            if (domeShare > 0.01)
+            {
+                // Full-arc sky-dome occlusion from the existing 31-bit horizon map:
+                // at night and in overcast weather, where the light comes from the
+                // whole sky rather than from one direction.
+                float dome = (horBit(v, 3.0) + horBit(v, 7.0) + horBit(v, 11.0) +
+                              horBit(v, 15.0) + horBit(v, 19.0) + horBit(v, 23.0) + horBit(v, 27.0)) / 7.0;
+                sv = mix(sv, dome, domeShare);
+            }
+            sum += w * sv;
+            wsum += w;
+            // d(trilinear)/d(fraction) along each axis: a corner enters with +1 if
+            // it is the far one on that axis and -1 if the near one
+            gx += (o.x * 2.0 - 1.0) * w3.y * w3.z * nw * sv;
+            gy += (o.y * 2.0 - 1.0) * w3.x * w3.z * nw * sv;
+            gz += (o.z * 2.0 - 1.0) * w3.x * w3.y * nw * sv;
+        }
+        if (wsum > 1e-4)
+        {
+            found = 1.0;
+            float v = sum / wsum;
+            // The value is visibility: 1 lit, 0 shadowed.  Where it crosses 0.5 is
+            // the shadow edge, and it runs continuously through the cell.
+            //
+            // The transition used to be defined as a width in FIELD units (a band
+            // of values around 0.5).  On a coarse grid the field's slope varies
+            // from cell to cell, so that band mapped to a different width in game
+            // units everywhere: steep where the data flips between two corners,
+            // flat where it does not.  The result read as chunky, stepped edges.
+            //
+            // Dividing by the slope converts the same contour into a distance in
+            // GAME UNITS, so the transition has one width everywhere and the edge
+            // is a clean line at any grid density - no finer maps needed.
+            float inv = 1.0 / max(wsum, 1e-4);
+            vec3 grad = vec3(gx, gy, gz) * inv / HOR_SPACING;
+            float gl = length(grad);
+            float d = gl > 1e-5 ? (v - 0.5) / gl : (v > 0.5 ? 1e4 : -1e4);
+            // Penumbra half width, in game units.  This is where the weather
+            // belongs: the sun's disc is ~0.5 deg across, so a clear-sky edge is
+            // a couple of game units wide, and under overcast the light comes
+            // from everywhere and the edge must blur out to half a grid cell.
+            // spread is 1 - clearSky, set by the caller from omw.sunVis.
+            float W = HOR_SPACING * (0.05 + 0.45 * clamp(spread, 0.0, 1.0));
+            return smoothstep(-W, W, d);
+        }
+#endif
+        return 1.0;
+    }
+
+
+    // One moon from a horizon texel: the arc point closest to the moon
+    // (orbit), widened by the moon's disc and by how far the moon is off the
+    // arc (spread, in baked steps), and replaced by the sky dome occlusion the
+    // further off the arc it is (dome): there the arc says nothing about the
+    // moon's direction, and a sharp edge from it would be wrong.
+    float moonBits(vec4 v, vec3 arc)
+    {
+        float ks = clamp(arc.x * 0.5 + 0.5, 0.0, 1.0) * (HOR_NSTEP - 1.0);
+        float k0 = min(floor(ks), HOR_NSTEP - 2.0);
+        float sv = mix(horBit(v, k0), horBit(v, k0 + 1.0), smoothstep(0.0, 1.0, ks - k0));
+        float sp = arc.y;
+        if (sp > 0.05)
+        {
+            float s1 = horBit(v, clamp(floor(ks - sp + 0.5), 0.0, HOR_NSTEP - 1.0));
+            float s2 = horBit(v, clamp(floor(ks + sp + 0.5), 0.0, HOR_NSTEP - 1.0));
+            float s3 = horBit(v, clamp(floor(ks - 2.0 * sp + 0.5), 0.0, HOR_NSTEP - 1.0));
+            float s4 = horBit(v, clamp(floor(ks + 2.0 * sp + 0.5), 0.0, HOR_NSTEP - 1.0));
+            sv = 0.36 * sv + 0.22 * (s1 + s2) + 0.10 * (s3 + s4);
+        }
+        if (arc.z > 0.01)
+        {
+            float dome = (horBit(v, 3.0) + horBit(v, 7.0) + horBit(v, 11.0) + horBit(v, 15.0)
+                        + horBit(v, 19.0) + horBit(v, 23.0) + horBit(v, 27.0)) / 7.0;
+            sv = mix(sv, dome, arc.z);
+        }
+        return sv;
+    }
+
+    // Baked shadow of Masser (x) and Secunda (y) at P; found = horizon data here.
+    vec2 moonShadows(vec3 P, vec3 N, vec3 arcM, vec3 arcS, out float found)
+    {
+        found = 0.0;
+#if IGI_HORIZON
+        vec3 q = (P + N * (0.5 * HOR_SPACING) - HOR_ORIGIN) / HOR_SPACING;
+        vec3 b0 = floor(q);
+        vec3 f = q - b0;
+        vec2 sum = vec2(0.0);
+        float wsum = 0.0;
+        for (int c = 0; c < 8; ++c)
+        {
+            vec3 o = vec3(float(c - (c / 2) * 2), float(c / 2 - (c / 4) * 2), float(c / 4));
+            vec3 g = b0 + o;
+            if (any(lessThan(g, vec3(0.0))) || any(greaterThanEqual(g, HOR_DIMS)))
+                continue;
+            vec3 br = floor(g / HBR);
+            vec4 ind = omw_Texture3D(igiHInd, (br + 0.5) / HOR_BDIMS);
+            if (ind.w < 0.5)
+                continue;
+            vec3 a = floor(ind.xyz * 255.0 + 0.5) * HBR + (g - br * HBR);
+            vec4 v = floor(omw_Texture3D(igiHor, (a + 0.5) / HOR_ADIMS) * 255.0 + 0.5);
+            if (v.a < 128.0)
+                continue;
+            vec3 w3 = mix(1.0 - f, f, o);
+            // Corners behind the point's tangent plane say nothing about the light
+            // reaching it; the weight falls off over one cell.
+            float nw = clamp(dot(HOR_ORIGIN + g * HOR_SPACING - P, N) / HOR_SPACING + 0.25, 0.0, 1.0);
+            float w = w3.x * w3.y * w3.z * nw;
+            if (w <= 0.0)
+                continue;
+            sum += w * vec2(moonBits(v, arcM), moonBits(v, arcS));
+            wsum += w;
+        }
+        if (wsum > 1e-4)
+        {
+            found = 1.0;
+            return sum / wsum;
+        }
+#endif
+        return vec2(1.0);
+    }
+
+    float blockerDistance(vec3 P, vec3 N, vec3 l, float maxLen, float rnd)
+    {
+        vec3 startW = P + N * 1.0;
+        vec3 startV = (omw.viewMatrix * vec4(startW, 1.0)).xyz;
+        vec3 dirV = mat3(omw.viewMatrix) * (l * maxLen);
+        float zp = -startV.z;
+        vec4 clip0 = omw.projectionMatrix * vec4(startV, 1.0);
+        vec4 dClip = omw.projectionMatrix * vec4(dirV, 0.0);
+        float sumT = 0.0;
+        float hits = 0.0;
+        for (int k = 0; k < 12; ++k)
+        {
+            float s = (float(k) + 0.5) / 12.0;
+            float u = s * s;
+            vec4 clip = clip0 + dClip * u;
+            if (clip.w <= 0.0)
+                break;
+            vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+            if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
+                break;
+            float zq = -(startV.z + dirV.z * u);
+            float zs = -(omw.viewMatrix * vec4(omw_GetWorldPosFromUV(uv), 1.0)).z;
+            float t = u * maxLen;
+            float dz = zq - zs;
+            if (dz > 2.0 && dz < 80.0 + 0.5 * t && !(zq > zp && zs < zp - 1.0))
+            {
+                sumT += t;
+                hits += 1.0;
+                if (hits >= 2.0)
+                    break;
+            }
+        }
+        return hits > 0.5 ? (sumT / hits) : maxLen;
+    }
+
+    // The engine's sun shadow is read from a shadow map whose texels grow
+    // with the distance from the camera, so its edges are jagged and blocky.
+    // Here it is averaged over a small disc ON THE SURFACE around the point
+    // (not on the screen): samples are taken where that disc lands on the
+    // screen and only count if they lie on the same surface (close to the
+    // plane of the point and facing the same way).  Rpen = half width of the
+    // real penumbra (sun size * distance to the occluder).
+    float softSunShadow(vec3 P, vec3 N, float S, float rnd, float Rpen)
+    {
+        float R = max(max(uShadowSoftMin, uShadowSoft * length(P - omw.eyePos.xyz)), Rpen);
+        if (R <= 0.0)
+            return S;
+        vec3 t1 = normalize(abs(N.z) < 0.9 ? cross(N, vec3(0.0, 0.0, 1.0)) : cross(N, vec3(1.0, 0.0, 0.0)));
+        vec3 t2 = cross(N, t1);
+        mat4 vp = omw.projectionMatrix * omw.viewMatrix;
+        float sum = S;
+        float wsum = 1.0;
+        // Smooth tent-weighted 16-tap Vogel disc with subtle rotation jitter so
+        // wide PCSS penumbras filter cleanly without grainy 2x2 world-cell dots
+        float rot = rnd * 0.392699;
+        for (int k = 0; k < 16; ++k)
+        {
+            float rNorm = sqrt((float(k) + 0.5) / 16.0);
+            float r = rNorm * R;
+            float a = float(k) * 2.39996323 + rot;
+            vec3 Q = P + (t1 * cos(a) + t2 * sin(a)) * r;
+            vec4 c = vp * vec4(Q, 1.0);
+            if (c.w <= 0.0)
+                continue;
+            vec2 uv = c.xy / c.w * 0.5 + 0.5;
+            if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
+                continue;
+            vec3 Nq = omw_GetNormalsWorldSpace(uv);
+            float nq = length(Nq);
+            // Only reject leaves (their normals are encoded differently).  The
+            // tap used to be rejected when dot(Nq/nq, N) < 0.8 as well, to avoid
+            // bleeding across surfaces, but on ground with normal maps that
+            // rejects a different set of taps for every pixel: the average then
+            // jumps from pixel to pixel and shows as speckle in the penumbra.
+            // Spurious taps from another surface are already excluded below by
+            // the distance to P's tangent plane.
+            if (nq < 0.46)
+                continue;
+            vec3 Pq = omw_GetWorldPosFromUV(uv);
+            if (abs(dot(Pq - P, N)) > 0.25 * R + 1.0)
+                continue;
+            float wTap = 1.0 - 0.5 * rNorm;
+            sum += wTap * clamp(2.0 * nq - 1.0, 0.0, 1.0);
+            wsum += wTap;
+        }
+        return sum / wsum;
+    }
+
+    void main()
+    {
+        vec4 scene = omw_GetLastShader(omw_TexCoord);
+        omw_FragColor = scene;
+#if !OMW_NORMALS
+        return;
+#endif
+        if (omw_GetDepth(omw_TexCoord) >= 0.999999)
+            return;
+        vec3 Nraw = omw_GetNormalsWorldSpace(omw_TexCoord);
+        float nl = length(Nraw);
+        // NOTE: for leaves/grass in shadow (S = 0), the core shader encodes
+        // nl = 0.22, which after 8-bit quantization in the normals buffer can
+        // round down to 0.18..0.199!  Using 0.05 instead of 0.20 ensures shadowed
+        // grass and foliage are NEVER skipped by an early return!
+        if (nl < 0.05)
+            return;
+        vec3 N = Nraw / nl;
+        // engine sun shadow, stored by the core shaders in the normal length:
+        // 0.5 + 0.5 S for solid surfaces, 0.22 + 0.2 S for leaves
+        bool leaf = nl < 0.46;
+        float S = leaf ? clamp((nl - 0.22) / 0.2, 0.0, 1.0) : clamp(2.0 * nl - 1.0, 0.0, 1.0);
+        vec3 P = omw_GetWorldPosFromUV(omw_TexCoord);
+        bool outside = !GLOBAL && (any(lessThan(P.xy, GRID_ORIGIN.xy)) || any(greaterThan(P.xy, GRID_ORIGIN.xy + (GRID_DIMS.xy - 1.0) * GRID_SPACING)));
+
+        float fog = omw_EstimateFogCoverageFromUV(omw_TexCoord);
+        if (fog > 0.98)
+            return;
+        vec3 lit = (scene.rgb - fog * (omw.fogColor.rgb * IGI_HEADROOM)) / (1.0 - fog);
+
+        // sun position on its orbit (weather.cpp): towards the sun/moon.
+        vec3 l = -normalize(omw.sunVec.xyz);
+        float orbit = clamp(-0.1875 * l.x / min(l.y, -1e-4), -1.0, 1.0);
+        float kc = (orbit * 0.5 + 0.5) * (NSUN - 1.0);
+        int k0 = int(floor(kc));
+        int k1 = int(min(float(k0) + 1.0, NSUN - 1.0));
+        float kf = kc - float(k0);
+
+        float vsky; vec3 bsky, bsun; float dvis, found;
+        found = 0.0;
+        if (!outside)
+            sampleProbes(P, N, k0, k1, kf, vsky, bsky, bsun, dvis, found);
+        // A leaf/grass blade is thin and translucent: average front (+N) and
+        // transmitted back (-N) irradiance, normalized by 1/(1 + tl) so leaves
+        // and grass in shadow match the ambient brightness of the ground beneath
+        // them instead of being boosted by (1 + tl) = 1.85x!
+        float tl = leaf ? uLeafTransmission : 0.0;
+        if (leaf && found > 0.5)
+        {
+            float vsky2; vec3 bsky2, bsun2; float dvis2, found2;
+            sampleProbes(P, -N, k0, k1, kf, vsky2, bsky2, bsun2, dvis2, found2);
+            if (found2 > 0.5)
+            {
+                vsky = (vsky + tl * vsky2) / (1.0 + tl);
+                bsky = (bsky + tl * bsky2) / (1.0 + tl);
+                bsun = (bsun + tl * bsun2) / (1.0 + tl);
+            }
+        }
+        if (found < 0.5)
+        {
+            vsky = 0.5 + 0.5 * N.z;
+            bsky = vec3(GROUND_ALBEDO * (0.5 - 0.5 * N.z));
+            bsun = vec3(GROUND_ALBEDO * max(l.z, 0.0) * (0.5 - 0.5 * N.z));
+            dvis = S;
+            if (leaf)
+            {
+                vsky = (vsky + tl * (0.5 - 0.5 * N.z)) / (1.0 + tl);
+                bsky = (bsky + tl * vec3(GROUND_ALBEDO * (0.5 + 0.5 * N.z))) / (1.0 + tl);
+                bsun = (bsun + tl * vec3(GROUND_ALBEDO * max(l.z, 0.0) * (0.5 + 0.5 * N.z))) / (1.0 + tl);
+            }
+        }
+
+        vec3 A = pow(max(omw.ambientColor.rgb, vec3(0.0)), vec3(2.2));
+        vec3 Asky = pow(max(omw.skyColor.rgb, vec3(0.0)), vec3(2.2)) * uSkyLight;
+        vec3 sunEng = pow(max(omw.sunColor.rgb, vec3(0.0)), vec3(2.2));
+        const vec3 LW = vec3(0.2126, 0.7152, 0.0722);
+        float sunVis = clamp(omw.sunVis, 0.0, 1.0);
+        float day = smoothstep(-0.02, 0.05, l.z) * (omw.sunPos.z > 0.0 ? 1.0 : 0.0);
+        float clearSky = smoothstep(0.45, 0.95, sunVis);
+        // At night, omw.skyColor is near black while the night atmosphere ambient is in A.
+        // Do NOT add sunEng into Asky (which made cs=0 grass blades 5x brighter than the
+        // ground!); instead keep Asky = A * uSkyLight at night and keep sun = sunEng,
+        // while replacing sharp night/cloudy shadows Sphys with smooth sky-dome AO (vsky * Sh)
+        // so (A + sunEng * cs) cancels out identically between E and lEng across all normals!
+        Asky = mix(max(Asky, A * uSkyLight), Asky, day);
+        vec3 sun = sunEng;
+        if (day > 0.0)
+        {
+            vec3 hue = sunEng / max(dot(sunEng, LW), 1e-5);
+            vec3 sunDay = hue * dot(Asky, LW) * clearSkyRatio(l.z) * sunVis;
+            sun = mix(sunEng, sunDay, day);
+        }
+        float cs = max(dot(N, l), 0.0);
+        // rotation of the shadow samples: noise tied to the surface, not to the
+        // screen (a screen pattern swims over the scene when the camera moves)
+        vec3 h3 = fract(floor(P * 0.5) * 0.1031);
+        h3 += dot(h3, h3.zyx + 31.32);
+        float rnd = fract((h3.x + h3.y) * h3.z);
+
+        // The night light runs along the SAME arc as the sun (weather.cpp:
+        // sunDir = (-400 orbit, 75, -100) day and night, only orbit runs back),
+        // so the horizon bits at 'orbit' are valid at night too: no dome
+        // substitute.  Penumbra width depends on the weather only.
+        float horSpread = (1.0 - clearSky) * 1.0;
+        float horDome = 0.0;
+
+        float Sphys = S;
+        float hFound = 0.0;
+        float Sh = 1.0;
+        // deep night with the moons from moons.lua: the shadows along the engine's
+        // night direction are not used (see the moons below), skip them
+        bool nightOnly = uMoonMode > 0.5 && day < 0.001;
+        if (!nightOnly && !outside && (cs > 0.0 || leaf) && uHorizonShadows > 0.5)
+            Sh = horizonShadow(P, N, orbit, horSpread, horDome, hFound);
+
+        if (leaf)
+        {
+            Sphys = min(dvis, S);
+            if (hFound > 0.5 && uHorizonShadows > 0.5)
+                Sphys = min(Sphys, Sh);
+        }
+        else if (!nightOnly && cs > 0.0 && hFound > 0.5 && uHorizonShadows > 1.5)
+        {
+            Sphys = min(Sh, S);   // baked horizon and the engine's map joined, not replaced
+            float halfAngle = mix(0.0436, 0.00465, sunVis);
+            float bd = blockerDistance(P, N, l, 1024.0, rnd);
+            float Rpen = bd < 1024.0 ? halfAngle * bd : 0.0;   // not found: no widening
+            float Ssoft = softSunShadow(P, N, S, rnd, Rpen);
+            Sphys = min(Sphys, Ssoft);
+            if (Sphys > 0.0)
+                Sphys = min(Sphys, contactShadow(P, N, l, uContactLength, rnd));
+        }
+        else if (!nightOnly && cs > 0.0)
+        {
+            float halfAngle = mix(0.0436, 0.00465, sunVis);
+            float bd = blockerDistance(P, N, l, 1024.0, rnd);
+            float Rpen = bd < 1024.0 ? halfAngle * bd : 0.0;   // not found: no widening
+            Sphys = softSunShadow(P, N, S, rnd, Rpen);
+            if (Sphys > 0.0)
+                Sphys = min(Sphys, contactShadow(P, N, l, uContactLength, rnd));
+            float wf = smoothstep(0.8 * uShadowDistance, 0.9 * uShadowDistance, length(P - omw.eyePos.xyz));
+            Sphys = mix(Sphys, hFound > 0.5 ? Sh : dvis, wf);
+        }
+
+        vec3 ground = GROUND_ALBEDO * (A + sunEng * max(l.z, 0.0));
+        // For leaves/grass, two-sided cards have horizontal or downward normals on backfaces,
+        // while vsky was averaged over +N and -N; use the same two-sided hemisphere weight in
+        // hemi so downward/sideways grass cards are never divided by a tiny hemi!
+        float nzHemi = leaf ? (N.z * (1.0 - tl) / (1.0 + tl)) : N.z;
+        vec3 hemi = A * (0.5 + 0.5 * nzHemi) + ground * (0.5 - 0.5 * nzHemi);
+
+        // lamps, exactly as the core shaders (unchanged by the probes)
+        vec3 lamps = vec3(0.0);
+        vec3 lampsPhys = vec3(0.0);
+        int count = omw_GetPointLightCount();
+        for (int i = 0; i < count; ++i)
+        {
+            vec3 lp = omw_GetPointLightWorldPos(i);
+            vec3 dif = omw_GetPointLightDiffuse(i);
+            vec3 att = omw_GetPointLightAttenuation(i);
+            float r = omw_GetPointLightRadius(i);
+            vec3 lv = lp - P;
+            float d = length(lv);
+            if (d >= 2.0 * r)
+                continue;
+            float d0 = 0.5 * r;
+            float a0 = 1.0 / (att.x + att.y * d0 + att.z * d0 * d0);
+            float I = d0 * d0 * pow(a0, 2.2);
+            float c = max(dot(N, lv / max(d, 1e-3)), 0.0);
+            float cc = c > 0.0 ? contactShadow(P, N, lv / max(d, 1e-3), min(uContactLamps, d - 48.0), rnd) : 1.0;
+            vec3 li = pow(max(dif, vec3(0.0)), vec3(2.2)) * (I * c / max(d * d, 1.0) * (1.0 - quickstep(d / r - 1.0)));
+            lamps += li;
+            lampsPhys += li * cc;
+        }
+
+        vec3 lEng = max(hemi + sunEng * cs + lamps, vec3(1e-4));
+        float csE = leaf ? (cs + tl * max(-dot(N, l), 0.0)) / (1.0 + tl) : cs;
+        // bsun is light the sun puts on OTHER surfaces that reaches this point:
+        // the shadow at this point (Sphys) must not remove it, in a shadow it
+        // is the only sunlight there is (design doc 3.4)
+        vec3 E = Asky * (vsky + bsky) + sun * (bsun + csE * Sphys) + lampsPhys;
+
+        // Night: the engine still lights the scene with its "sun", running back
+        // along the sun's arc, wherever the moons are and even with no moon in
+        // the sky.  With moons.lua running (uMoonMode = 1) the direct light
+        // comes from Masser and Secunda instead: their real directions, their
+        // light (alpha in the sky * lit part of the disc * disc area), dimmed
+        // by clouds like the engine dims the moons themselves (omw.sunVis).
+        // Shadows: the baked horizon map read at the arc point closest to each
+        // moon, plus screen space shadows along the moon's real direction.
+        // The engine's shadow map is not used at night: it is cast from the
+        // engine's direction, not the moon's.
+        vec2 moonSh = vec2(1.0);
+        float moonFound = 0.0;
+        if (uMoonMode > 0.5 && day < 0.999)
+        {
+            float night = 1.0 - day;
+            vec3 dM = normalize(uMasser.xyz);
+            vec3 dS = normalize(uSecunda.xyz);
+            float wM = uMasser.w * sunVis * night;
+            float wS = uSecunda.w * sunVis * night;
+            vec3 arcM = MATCH_SUN ? uMasserArcM.xyz : uMasserArc.xyz;
+            vec3 arcS = MATCH_SUN ? uSecundaArcM.xyz : uSecundaArc.xyz;
+            // clouds widen the penumbra like they widen the sun's
+            arcM.y += (1.0 - clearSky);
+            arcS.y += (1.0 - clearSky);
+            if (!outside && uHorizonShadows > 0.5 && (wM > 1e-3 || wS > 1e-3))
+                moonSh = moonShadows(P, N, arcM, arcS, moonFound);
+            float cM = max(dot(N, dM), 0.0);
+            float cS = max(dot(N, dS), 0.0);
+            float vM = moonSh.x;
+            float vS = moonSh.y;
+            if (!leaf)
+            {
+                if (wM > 1e-3 && cM > 0.0 && vM > 0.0)
+                    vM = min(vM, contactShadow(P, N, dM, uContactLength, rnd));
+                if (wS > 1e-3 && cS > 0.0 && vS > 0.0)
+                    vS = min(vS, contactShadow(P, N, dS, uContactLength, rnd));
+            }
+            else
+            {
+                // leaves: light through the leaf, as by day
+                cM = (cM + tl * max(-dot(N, dM), 0.0)) / (1.0 + tl);
+                cS = (cS + tl * max(-dot(N, dS), 0.0)) / (1.0 + tl);
+            }
+            vec3 moonCol = sunEng * uMoonLight;
+            vec3 Emoon = Asky * (vsky + bsky) + moonCol * (bsun * (wM + wS))
+                       + moonCol * (wM * cM * vM + wS * cS * vS) + lampsPhys;
+            E = mix(Emoon, E, day);
+        }
+        vec3 factor = pow(clamp(E / lEng, 0.0, 16.0), vec3(1.0 / 2.2));
+        factor = mix(vec3(1.0), factor, uStrength);
+        if (uDebug > 0.5)
+        {
+            if (uDebug > 8.5)
+                factor = vec3(1.0);   // 9: the engine's lighting alone
+            else
+            {
+                vec3 dbgC = vec3(0.0);
+                if (uDebug > 3.5 && uDebug < 4.5)
+                    dbgC = clamp(factor, 0.0, 1.0);
+                else if (uDebug > 4.5 && uDebug < 5.5)
+                {
+                    vec3 b = Asky * bsky + sun * bsun;
+                    dbgC = b / (1.0 + b);
+                }
+                omw_FragColor.rgb = dbgC * IGI_HEADROOM;
+                return;
+            }
+        }
+        if (uHorizonShadows > 3.5)
+        {
+            // debug view of the moons: blue = Masser's light, red = Secunda's,
+            // dark = in their shadow; orange = no horizon data here
+            if (uMoonMode < 0.5)
+            {
+                omw_FragColor.rgb = vec3(1.0, 0.0, 1.0) * IGI_HEADROOM;   // moons.lua not running
+                return;
+            }
+            float mf;
+            vec3 dbgM = MATCH_SUN ? uMasserArcM.xyz : uMasserArc.xyz;
+            vec3 dbgS = MATCH_SUN ? uSecundaArcM.xyz : uSecundaArc.xyz;
+            vec2 ms = moonShadows(P, N, dbgM, dbgS, mf);
+            float lm = uMasser.w * max(dot(N, normalize(uMasser.xyz)), 0.0) * ms.x;
+            float ls = uSecunda.w * max(dot(N, normalize(uSecunda.xyz)), 0.0) * ms.y;
+            omw_FragColor.rgb = mf > 0.5 ? vec3(ls, 0.15 * (lm + ls), lm) * IGI_HEADROOM : vec3(1.0, 0.5, 0.0) * IGI_HEADROOM;
+            return;
+        }
+        if (uHorizonShadows > 2.5)
+        {
+            float fd;
+            float sd = horizonShadow(P, N, orbit, horSpread, horDome, fd);
+            omw_FragColor.rgb = fd > 0.5 ? vec3(sd) * IGI_HEADROOM : vec3(IGI_HEADROOM, 0.0, 0.0);
+            return;
+        }
+        // debug view of the baked sun shadow (uHorizonShadows = 3): grey =
+        // baked visibility of the sun, red = no baked data at this place
+        omw_FragColor.rgb = mix(lit * factor, (omw.fogColor.rgb * IGI_HEADROOM), fog) + vec3((fract(52.9829189 * fract(dot(gl_FragCoord.xy + 5.588238 * mod(floor(omw.simulationTime * 60.0), 64.0), vec2(0.06711056, 0.00583715)))) + fract(52.9829189 * fract(dot(gl_FragCoord.yx + 5.588238 * mod(floor(omw.simulationTime * 60.0), 64.0), vec2(0.06711056, 0.00583715)))) - 1.0) / 255.0);  // dither, new pattern every frame
+    }
+}
+
+technique {
+    description = "Baked exterior lighting (sky visibility and bounces): @REGION@";
+    author = "InteriorGI";
+    version = "@VERSION@";
+    passes = main;
+    pass_normals = true;
+    pass_lights = true;
+    dynamic = true;
+}

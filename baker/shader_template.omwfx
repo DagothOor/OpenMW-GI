@@ -1,0 +1,601 @@
+@SAMPLERS@
+
+uniform_float uExposure {
+    default = 0.0;
+    min = -4.0;
+    max = 4.0;
+    step = 0.1;
+    static = false;
+    description = "Exposure in EV, applied in linear light.";
+}
+
+uniform_float uAmbient {
+    default = 0.5;
+    min = 0.0;
+    max = 2.0;
+    step = 0.05;
+    static = false;
+    description = "The cell's ambient light (the designer's fill light, light without a source), added unoccluded: 1 = as in the original game (flat), 0 = only lamps and their bounces (physical). Set in the game: Options, Scripts, InteriorGI.";
+}
+
+uniform_float uContactLength {
+    default = 32.0;
+    min = 0.0;
+    max = 256.0;
+    step = 4.0;
+    static = false;
+    description = "Screen space shadows: how far the ray goes towards the light (game units), 0 = off. Default = probe spacing: farther than that the baked shadows know better.";
+}
+
+uniform_float uContactThickness {
+    default = 12.0;
+    min = 2.0;
+    max = 200.0;
+    step = 2.0;
+    static = false;
+    description = "Screen space shadows: assumed thickness of objects (game units).";
+}
+
+uniform_float uDebug {
+    default = 0.0;
+    min = 0.0;
+    max = 9.0;
+    step = 1.0;
+    static = false;
+    description = "Diagnostic view, not for playing. 9 = the engine's lighting alone (no baked light), to compare. 0 = normal. 1 = baked lamp light with shadows (dMap). 2 = visibility of lamp 0 (white lit, black shadowed). 3 = brightness baked into lamp 0. 4 = final factor E/lEng. 5 = baked bounced light. 6 = depth of lamp 0's shadow map along this direction (black = nothing hit within 500 units). 7 = baked shadow ratio from the probes. 8 = red = light not marked baked, green = its brightness.";
+}
+
+uniform_float uStrength {
+    default = 1.0;
+    min = 0.0;
+    max = 1.0;
+    step = 0.05;
+    static = true;
+    description = "0 = engine lighting, 1 = baked physical lighting.";
+}
+
+@FLICKPASS@
+
+fragment main(rt1=@RT@) {
+    // Interior GI for "@CELL@" (generated, do not edit by hand)
+    //
+    // The InteriorGI core shaders draw  pixel = (albedo * L_eng)^(1/2.2)
+    // with L_eng in linear units (no shadows, no bounces).
+    // Physically                       pixel = (albedo * E)^(1/2.2)
+    // So every lit pixel is multiplied by  (E / L_eng)^(1/2.2),  where
+    //   L_eng  is recomputed exactly as the core shaders do (ambient + point
+    //          lights, inverse square) plus baked engine light of lamps this
+    //          shader cannot see,
+    //   E      = S * D + E_ind:  D = physical direct light of the visible lamps
+    //          (same intensity, no fade at the radius), S = baked shadow ratio
+    //          or a baked shadow map, E_ind = baked bounces.
+    // Fog is removed before and put back after.
+
+    omw_In vec2 omw_TexCoord;
+    // headroom of the InteriorGI core shaders (fog.glsl): the frame is drawn
+    // 2 EV darker, so the fog colour in it is too.  Must match fog.glsl.
+    #define IGI_HEADROOM 0.5325
+
+    const vec3 GRID_ORIGIN = @ORIGIN@;
+    const float GRID_SPACING = @SPACING@;
+    const vec3 GRID_DIMS = @DIMS@;
+    const vec3 BRICK_DIMS = @BDIMS@;   // size of the indirection volume
+    const vec3 ATLAS_DIMS = @ADIMS@;   // size of the probe atlas in texels
+    const float BRICK = @BRICK@;
+
+    // the lamps of this cell known at bake time (index = shadow map slot):
+    // position + engine radius, linear intensity (colour * I) + source radius.
+    // Their direct light is computed from this list, so it does not depend
+    // on which lights the engine passes to post shaders this frame (that
+    // list follows the view and made distant lamps pop in and out).
+    const int NLAMP = @NLAMP@;
+    const vec4 LAMP_POS[NLAMP] = vec4[NLAMP](@LAMP_POS@);
+    const vec4 LAMP_COL[NLAMP] = vec4[NLAMP](@LAMP_COL@);
+
+    float quickstep(float x)
+    {
+        x = clamp(x, 0.0, 1.0);
+        x = 1.0 - x * x;
+        x = 1.0 - x * x;
+        return x;
+    }
+
+    // probe index -> texture coordinate in the atlas; w < 0.5 if not stored
+    vec4 locate(vec3 cc, out vec3 a)
+    {
+        vec3 b = floor(cc / BRICK);
+        vec4 ind = omw_Texture3D(igiInd, (b + 0.5) / BRICK_DIMS);
+        a = ind.xyz * BRICK + (cc - b * BRICK);
+        return vec4((a + 0.5) / ATLAS_DIMS, ind.w);
+    }
+
+    // Probe visibility (same as baker.vis_weight): per probe an 8x8
+    // octahedral map of the mean distance to the nearest surface, in units of
+    // the probe spacing, four map texels per RGBA texel.  Soft depth test
+    // against the 4 nearest map texels, blended bilinearly.
+    const float OCT = 8.0;
+    const float VIS_SOFT = 0.15;
+
+    float visTexel(vec3 a, vec2 tc, float d)
+    {
+        float row = floor(tc.y * 0.25);
+        vec3 vt = vec3(a.x * OCT + tc.x + 0.5, a.y * OCT * 0.25 + row + 0.5, a.z + 0.5)
+                  / (ATLAS_DIMS * vec3(OCT, OCT * 0.25, 1.0));
+        vec4 m4 = omw_Texture3D(igiVis, vt);
+        float ch = tc.y - row * 4.0;
+        float mean = ch < 0.5 ? m4.x : (ch < 1.5 ? m4.y : (ch < 2.5 ? m4.z : m4.w));
+        return smoothstep(0.0, 1.0, (mean + VIS_SOFT - d) / (2.0 * VIS_SOFT));
+    }
+
+    float visWeight(vec3 a, vec3 off)
+    {
+        float d = length(off);
+        if (d < 1e-3)
+            return 1.0;
+        vec3 v = off / d;
+        vec2 o = v.xy / (abs(v.x) + abs(v.y) + abs(v.z));
+        if (v.z < 0.0)
+            o = (1.0 - abs(o.yx)) * vec2(o.x >= 0.0 ? 1.0 : -1.0, o.y >= 0.0 ? 1.0 : -1.0);
+        vec2 f = (o * 0.5 + 0.5) * OCT - 0.5;
+        vec2 t0 = floor(f);
+        vec2 al = f - t0;
+        d /= GRID_SPACING;
+        float acc = 0.0;
+        for (int j = 0; j < 4; ++j)
+        {
+            vec2 oj = vec2(float(j - (j / 2) * 2), float(j / 2));
+            vec2 tc = clamp(t0 + oj, 0.0, OCT - 1.0);
+            vec2 wb2 = mix(1.0 - al, al, oj);
+            acc += wb2.x * wb2.y * visTexel(a, tc, d);
+        }
+        return max(acc, 1e-4);
+    }
+
+    vec4 fetch(int k, vec3 t)
+    {
+        if (k == 0) return omw_Texture3D(igiTex0, t);
+        if (k == 1) return omw_Texture3D(igiTex1, t);
+        if (k == 2) return omw_Texture3D(igiTex2, t);
+        if (k == 3) return omw_Texture3D(igiTex3, t);
+        if (k == 4) return omw_Texture3D(igiTex4, t);
+        if (k == 5) return omw_Texture3D(igiTex5, t);
+        if (k == 6) return omw_Texture3D(igiTex6, t);
+        return omw_Texture3D(igiTex7, t);
+    }
+
+    float l1(vec4 c, vec3 n) { return c.x + dot(c.yzw, n); }
+
+    // Baked shadow maps of the lamps: per lamp an octahedral map (SH_RES^2)
+    // of the distance from the lamp to the first surface, four lamps per
+    // RGBA tile (one per channel), SH_COLS tiles per row.
+    const float SH_RES = @SH_RES@;
+    const float SH_COLS = @SH_COLS@;
+    const vec2 SH_ATLAS = @SH_ATLAS@;
+
+    float shadowTexel(vec2 tile, float ch, vec2 tc)
+    {
+        vec4 v = omw_Texture2D(igiShadow, (tile * SH_RES + tc + 0.5) / SH_ATLAS);
+        return ch < 0.5 ? v.x : (ch < 1.5 ? v.y : (ch < 2.5 ? v.z : v.w));
+    }
+
+    // depth of the shadow map in direction v (nearest texel)
+    float shadowDepth(vec3 v, vec2 tile, float ch)
+    {
+        vec2 o = v.xy / (abs(v.x) + abs(v.y) + abs(v.z));
+        if (v.z < 0.0)
+            o = (1.0 - abs(o.yx)) * vec2(o.x >= 0.0 ? 1.0 : -1.0, o.y >= 0.0 ? 1.0 : -1.0);
+        vec2 tc = clamp(floor((o * 0.5 + 0.5) * SH_RES), 0.0, SH_RES - 1.0);
+        return shadowTexel(tile, ch, tc);
+    }
+
+    // Percentage-closer comparison against a lamp's shadow map.
+    // The map holds one texel per SH_RES directions, so a nearest lookup turns a
+    // chair's shadow into big squares whose edges meet at angles.  Four
+    // neighbouring texels are compared against the depth of the point and then
+    // averaged: the silhouette lands where it belongs and the blocks go.  The
+    // comparison stays per texel - filtering the stored depth instead would
+    // invent values that were never baked.
+    float shadowDepthPCF(vec3 v, vec2 tile, float ch, float dt)
+    {
+        vec2 o = v.xy / (abs(v.x) + abs(v.y) + abs(v.z));
+        if (v.z < 0.0)
+            o = (1.0 - abs(o.yx)) * vec2(o.x >= 0.0 ? 1.0 : -1.0, o.y >= 0.0 ? 1.0 : -1.0);
+        // Nine texels with a tent weight, not four.  One texel of a 16x16 map
+        // covers 11 degrees, so a chair's silhouette is a stack of those blocks
+        // and the corners of the stack are what reads as angular.  A 3x3 tent
+        // spreads the comparison over more than a texel in every direction and
+        // rounds them off.  The stored depth is never filtered, only compared,
+        // so no value is invented that was not baked.
+        vec2 p = (o * 0.5 + 0.5) * SH_RES;
+        vec2 b = floor(p);
+        float lit = 0.0;
+        float wsum = 0.0;
+        for (int j = 0; j < 9; ++j)
+        {
+            vec2 d = vec2(float(j - (j / 3) * 3), float(j / 3)) - 1.0;
+            float w = (1.0 - 0.35 * abs(d.x)) * (1.0 - 0.35 * abs(d.y));
+            float z = shadowTexel(tile, ch, clamp(b + d, vec2(0.0), vec2(SH_RES - 1.0)));
+            lit += (dt <= z ? 1.0 : 0.0) * w;
+            wsum += w;
+        }
+        return lit / max(wsum, 1e-4);
+    }
+
+    // Fraction of the lamp visible from P.  The lamp is a sphere of radius
+    // `size` (its flame or glowing part), so shadows get a penumbra that grows
+    // with the distance between the occluder and the surface (PCSS):
+    //   1) average distance d_b of the occluders seen around the direction,
+    //   2) penumbra angle (seen from the lamp) = size * (d - d_b) / (d_b * d),
+    //   3) average depth test over that angle.
+
+    const float TEXEL_ANGLE = 3.14159265 / SH_RES;
+    const float GOLDEN = 2.39996323;
+
+    // Shadow map lookups need a margin, or the surface shadows itself in
+    // stripes ("shadow acne"): one texel of the map covers a patch of the
+    // surface, and on a surface lit at a grazing angle the depth changes
+    // across that patch by much more than a fixed margin.  So the lookup point
+    // is moved off the surface along its normal by about one texel footprint
+    // (more at grazing light), and the depth margin grows with the slope
+    // (normal offset + slope scaled bias).
+    vec4 shadowLookup(vec3 lp, vec3 P, vec3 N)
+    {
+        vec3 dv0 = P - lp;
+        float d0 = max(length(dv0), 1.0);
+        float c = clamp(dot(N, -dv0 / d0), 0.05, 1.0);
+        float s = sqrt(1.0 - c * c);
+        float texW = d0 * TEXEL_ANGLE;
+        vec3 dv = P + N * (2.0 + 1.5 * texW * s) - lp;
+        float d = length(dv);
+        float bias = 2.0 + texW * (1.0 + 2.0 * min(s / c, 5.0));
+        return vec4(dv / max(d, 1e-3), d - bias);
+    }
+
+    float lampVisibility(float slot, float size, vec3 lp, vec3 P, vec3 N, float rnd)
+    {
+        vec4 sl = shadowLookup(lp, P, N);
+        vec3 v = sl.xyz;
+        float dt = sl.w;
+        float d = dt + 2.0;
+        float ti = floor(slot / 4.0 + 0.001);
+        float ch = slot - ti * 4.0;
+        vec2 tile = vec2(ti - floor(ti / SH_COLS) * SH_COLS, floor(ti / SH_COLS));
+        vec3 t1 = normalize(abs(v.z) < 0.9 ? cross(v, vec3(0.0, 0.0, 1.0)) : cross(v, vec3(1.0, 0.0, 0.0)));
+        vec3 t2 = cross(v, t1);
+        float rot = rnd * 6.2831853;
+
+        // 1) occluders: an occluder at distance x from the lamp can hide part
+        //    of the lamp within the angle size / x; search up to x = d / 4
+        float search = clamp(size / max(0.25 * d, 1.0), TEXEL_ANGLE, 0.35);
+        float sumB = 0.0;
+        float nB = 0.0;
+        for (int k = 0; k < 12; ++k)
+        {
+            float r = sqrt((float(k) + 0.5) / 12.0) * search;
+            float a = float(k) * GOLDEN + rot;
+            vec3 dir = normalize(v + (t1 * cos(a) + t2 * sin(a)) * r);
+            float z = shadowDepth(dir, tile, ch);
+            if (z < dt)
+            {
+                sumB += z;
+                nB += 1.0;
+            }
+        }
+        if (nB < 0.5)
+            return 1.0;
+        float db = max(sumB / nB, 1.0);
+        // 2) penumbra
+        float pen = clamp(size * (d - db) / (db * d), TEXEL_ANGLE, 0.35);
+        // 3) filtered test
+        float lit = 0.0;
+        for (int k = 0; k < 8; ++k)
+        {
+            float r = sqrt((float(k) + 0.5) / 8.0) * pen;
+            float a = float(k) * GOLDEN + rot * 1.37;
+            vec3 dir = normalize(v + (t1 * cos(a) + t2 * sin(a)) * r);
+            lit += shadowDepthPCF(dir, tile, ch, dt);
+        }
+        return lit / 8.0;
+    }
+
+    // cheap 1-tap version for lamps whose light here is weak
+    float lampVisibilityHard(float slot, vec3 lp, vec3 P, vec3 N)
+    {
+        vec4 sl = shadowLookup(lp, P, N);
+        float ti = floor(slot / 4.0 + 0.001);
+        float ch = slot - ti * 4.0;
+        vec2 tile = vec2(ti - floor(ti / SH_COLS) * SH_COLS, floor(ti / SH_COLS));
+        return sl.w <= shadowDepth(sl.xyz, tile, ch) ? 1.0 : 0.0;
+    }
+
+    // Screen space shadow: march from P towards the light over CONTACT_LEN
+    // and test the depth buffer.  Catches what the baked shadows cannot:
+    // NPCs, creatures, moved items, details below the shadow map resolution.
+    // A sample counts as occluder if the visible surface there lies in front
+    // of the ray by less than CONTACT_THICKNESS (screen space cannot see how
+    // thick things are).
+    // Screen space contact shadow (v3, restored: see design doc 10).  March
+    // from P towards the light through the depth buffer over the given length.
+    // 20 steps at FIXED positions, denser near P; a thin penumbra cone (0.018
+    // rad) spreads them over the width of the light; every blocking step adds
+    // to occ, weighted by smooth fades on the thickness and towards the end of
+    // the ray, and visibility is exp(-0.65 occ): soft edge, full depth.
+    // rnd only rotates the cone's spiral (it is tied to the surface, so it
+    // does not swim); it never moves the steps (that was the speckle).
+    float contactShadow(vec3 P, vec3 N, vec3 l, float len, float rnd)
+    {
+        if (len <= 1.0)
+            return 1.0;
+        float zp = -(omw.viewMatrix * vec4(P, 1.0)).z;
+        vec3 startW = P + N * max(0.5, 0.001 * zp);
+        vec3 t1 = normalize(abs(l.z) < 0.9 ? cross(l, vec3(0.0, 0.0, 1.0)) : cross(l, vec3(1.0, 0.0, 0.0)));
+        vec3 t2 = cross(l, t1);
+        mat4 vp = omw.projectionMatrix * omw.viewMatrix;
+        float rot = rnd * 6.2831853;
+        float occ = 0.0;
+        for (int k = 0; k < 20; ++k)
+        {
+            float s = (float(k) + 0.5) / 20.0;
+            float t = mix(s, s * s, 0.35) * len;
+            // 3D penumbra cone (0.018 rad ~ 1 deg): spreads the 20 samples over
+            // the width of the light, so edges come out soft instead of binary.
+            // The spiral is still rotated per pixel - that is quasi uniform and
+            // does not change which depths are sampled; only the ORDER of the
+            // steps used to follow a per-pixel random number, and that is what
+            // made each pixel pick a different subset and flicker (the speckle).
+            float a = float(k) * 2.39996323 + rot;
+            vec3 Q = startW + l * t + (t1 * cos(a) + t2 * sin(a)) * (0.018 * t);
+            vec4 clip = vp * vec4(Q, 1.0);
+            if (clip.w <= 0.0)
+                break;
+            vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+            if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
+                break;
+            float zq = -(omw.viewMatrix * vec4(Q, 1.0)).z;
+            vec3 Ps = omw_GetWorldPosFromUV(uv);
+            float zs = -(omw.viewMatrix * vec4(Ps, 1.0)).z;
+            float dz = zq - zs;
+            float minDz = max(0.35, 0.001 * zq);
+            float maxDz = min(uContactThickness, 2.5 + 0.45 * t);
+            if (dz <= minDz || dz >= maxDz)
+                continue;
+            vec3 dS = Ps - startW;
+            float along = dot(dS, l);
+            float perp = length(dS - l * along);
+            if (along <= 0.2 || along >= len || perp >= uContactThickness)
+                continue;
+            float thickFade = smoothstep(maxDz, maxDz * 0.4, dz) * smoothstep(uContactThickness, uContactThickness * 0.4, perp);
+            float endFade = 1.0 - smoothstep(0.75, 1.0, t / len);
+            occ += thickFade * endFade;
+        }
+        return exp(-occ * 0.65);
+    }
+
+    // Same weights as baker.sample_grid: trilinear * facing * visibility.
+    // Valid probes first; probes only filled by dilation (inside walls) are a
+    // fallback where no valid probe is around, so that the engine light is
+    // always cancelled.
+    void sampleProbes(vec3 P, vec3 N, out vec3 eInd, out float S, out vec3 lExt)
+    {
+        vec3 q = (P + N * 0.3 * GRID_SPACING - GRID_ORIGIN) / GRID_SPACING;
+        vec3 i0 = floor(q);
+        vec3 f = q - i0;
+        vec3 accE[2]; vec3 accL[2]; float accSh[2]; float accUn[2]; float wsum[2];
+        for (int s = 0; s < 2; ++s)
+        {
+            accE[s] = vec3(0.0); accL[s] = vec3(0.0); accSh[s] = 0.0; accUn[s] = 0.0; wsum[s] = 0.0;
+        }
+        for (int c = 0; c < 8; ++c)
+        {
+            vec3 o = vec3(float(c - (c / 2) * 2), float((c / 2) - (c / 4) * 2), float(c / 4));
+            vec3 cc = i0 + o;
+            if (any(lessThan(cc, vec3(0.0))) || any(greaterThanEqual(cc, GRID_DIMS)))
+                continue;
+            vec3 a;
+            vec4 loc = locate(cc, a);
+            if (loc.w < 0.5)
+                continue;  // brick not stored
+            vec3 t = loc.xyz;
+            vec4 un = fetch(4, t);
+            if (un.x < -30000.0)
+                continue;  // no data
+            int s = un.x < 0.0 ? 1 : 0;
+            un.x = abs(un.x);
+            vec3 tw = mix(1.0 - f, f, o);
+            float w = tw.x * tw.y * tw.z;
+            vec3 toProbe = GRID_ORIGIN + cc * GRID_SPACING - P;
+            float fa = 0.5 * (dot(normalize(toProbe + 1e-6), N) + 1.0);
+            w *= fa * fa + 0.02;
+            if (s == 0)
+                w *= visWeight(a, P + N * 0.3 * GRID_SPACING - (GRID_ORIGIN + cc * GRID_SPACING));
+            vec3 e = vec3(max(l1(fetch(0, t), N), 0.0), max(l1(fetch(1, t), N), 0.0), max(l1(fetch(2, t), N), 0.0));
+            vec3 le = vec3(l1(fetch(5, t), N), l1(fetch(6, t), N), l1(fetch(7, t), N));
+            accE[s] += w * e;
+            accL[s] += w * le;
+            accSh[s] += w * max(l1(fetch(3, t), N), 0.0);
+            accUn[s] += w * max(l1(un - vec4(1e-6, 0.0, 0.0, 0.0), N), 0.0);
+            wsum[s] += w;
+        }
+        int u = wsum[0] > 1e-6 ? 0 : 1;
+        if (wsum[u] > 0.0)
+        {
+            eInd = accE[u] / wsum[u];
+            lExt = accL[u] / wsum[u];
+            S = accUn[u] > 1e-8 ? clamp(accSh[u] / accUn[u], 0.0, 1.0) : 1.0;
+        }
+        else
+        {
+            eInd = vec3(0.0);
+            lExt = vec3(0.0);
+            S = 1.0;
+        }
+    }
+
+    void main()
+    {
+        vec4 scene = omw_GetLastShader(omw_TexCoord);
+        omw_FragColor = scene;
+#if !OMW_NORMALS
+        return;  // no normals buffer: leave the frame untouched
+#endif
+        if (omw_GetDepth(omw_TexCoord) >= 0.999999)
+            return;
+        vec3 N = omw_GetNormalsWorldSpace(omw_TexCoord);
+        if (dot(N, N) < 0.04)  // |N| = 0.5..1 carries the sun shadow (core shaders)
+            return;
+        N = normalize(N);
+        vec3 P = omw_GetWorldPosFromUV(omw_TexCoord);
+
+        float fog = omw_EstimateFogCoverageFromUV(omw_TexCoord);
+        if (fog > 0.98)
+            return;
+        vec3 lit = (scene.rgb - fog * (omw.fogColor.rgb * IGI_HEADROOM)) / (1.0 - fog);
+
+        vec3 eInd, lExt;
+        float S;
+        sampleProbes(P, N, eInd, S, lExt);
+
+        // engine lighting (InteriorGI core shaders, linear) and physical direct light
+        vec3 lEng = pow(max(omw.ambientColor.rgb, vec3(0.0)), vec3(2.2)) + lExt;
+        vec3 dPhys = vec3(0.0);   // lights not known at bake time
+        vec3 dMap = vec3(0.0);    // baked lamps, shadow maps per pixel
+        float mDbg = -1.0;        // RT texel of lamp 0 (debug)
+        vec4 frDbg = vec4(0.0);   // RT texel of dynamic light 0 (debug)
+                // noise tied to the surface, not to the screen (a screen pattern swims
+        // over the scene when the camera moves)
+        vec3 pq = floor(P * 0.5);
+        vec3 h3 = fract(pq * 0.1031);
+        h3 += dot(h3, h3.zyx + 31.32);
+        float rnd = fract((h3.x + h3.y) * h3.z);
+        int count = omw_GetPointLightCount();
+        for (int i = 0; i < count; ++i)
+        {
+            vec3 lp = omw_GetPointLightWorldPos(i);
+            vec3 dif = omw_GetPointLightDiffuse(i);
+            vec3 att = omw_GetPointLightAttenuation(i);
+            float r = omw_GetPointLightRadius(i);
+            vec3 lv = lp - P;
+            float d = length(lv);
+            vec3 l = lv / max(d, 1e-3);
+            float cs = max(dot(N, l), 0.0);
+            float d0 = 0.5 * r;
+            float a0 = 1.0 / (att.x + att.y * d0 + att.z * d0 * d0);
+            float I = d0 * d0 * pow(a0, 2.2);
+            vec3 difLin = pow(max(dif, vec3(0.0)), vec3(2.2));
+            float inv = cs / max(d * d, 1.0);
+            if (d < 2.0 * r)
+                lEng += difLin * (I * inv * (1.0 - quickstep(d / r - 1.0)));
+            vec4 fr = omw_Texture2D(@RT@, vec2((float(i) + 0.5) / 128.0, 0.25));
+            if (i == 0)
+                frDbg = fr;
+            if (fr.g > -0.5)
+                continue;   // a baked lamp: its light comes from the list below
+            // a light that was not there at bake time (carried torch, spell):
+            // physical light with screen space shadow only
+            vec3 dl = difLin * (I * fr.r * inv);
+            if (cs > 0.0 && d < 2.0 * r)
+                dl *= contactShadow(P, N, l, min(uContactLength, d - 48.0), rnd);   // stop before the lamp's own mesh
+            dPhys += dl;
+        }
+        for (int k = 0; k < NLAMP; ++k)
+        {
+            vec3 lp = LAMP_POS[k].xyz;
+            float r = LAMP_POS[k].w;
+            vec3 lv = lp - P;
+            float d = length(lv);
+            vec3 l = lv / max(d, 1e-3);
+            float cs = dot(N, l);
+            if (cs <= 0.0)
+                continue;
+            float m = omw_Texture2D(@RT@, vec2((float(k) + 0.5) / 128.0, 0.75)).r;
+            if (k == 0)
+                mDbg = m;
+            vec3 dl = LAMP_COL[k].rgb * (m * cs / max(d * d, 1.0));
+            if (d < 2.0 * r)
+            {
+                dl *= min(contactShadow(P, N, l, min(uContactLength, d - max(3.0 * LAMP_COL[k].w, 48.0)), rnd), lampVisibility(float(k), LAMP_COL[k].w, lp, P, N, rnd));   // one mask: min, not product
+            }
+            else
+                dl *= lampVisibilityHard(float(k), lp, P, N);
+            dMap += dl;
+        }
+        lEng = max(lEng, vec3(1e-4));
+
+        // The cell's ambient colour is the light the level designer meant to be
+        // there besides the lamps (light from outside, from sources not
+        // placed as lights).  Without it rooms lit only by ambient would be
+        // black.  It is kept as the engine has it, unoccluded.
+        vec3 Amb = pow(max(omw.ambientColor.rgb, vec3(0.0)), vec3(2.2)) * uAmbient;
+        vec3 E = (dMap + dPhys + eInd + Amb) * exp2(uExposure);
+        // At most 4 EV of brightening: the frame is 8 bit, a dark pixel
+        // brightened more turns into steps and noise.
+        vec3 factor = pow(clamp(E / lEng, 0.0, 16.0), vec3(1.0 / 2.2));
+        factor = mix(vec3(1.0), factor, uStrength);
+        if (uDebug > 8.5)
+            factor = vec3(1.0);   // 9: the engine's lighting alone, to compare
+
+        // ---- debug view (uDebug, off by default) ------------------------------
+        // Temporary: shows one term of the lighting on its own, so a flat or
+        // missing shadow can be traced to the data instead of guessed at.
+        if (uDebug > 0.5 && uDebug < 8.5)
+        {
+            float dbg = 0.0;
+            vec3 dbgC = vec3(0.0);
+            if (uDebug < 1.5)
+            {   // 1: baked lamp light with shadows (dMap)
+                dbgC = dMap / (1.0 + dMap);
+            }
+            else if (uDebug < 2.5)
+            {   // 2: visibility of lamp 0 - white lit, black shadowed
+                dbg = lampVisibility(0.0, LAMP_COL[0].w, LAMP_POS[0].xyz, P, N, rnd);
+                dbgC = vec3(dbg);
+            }
+            else if (uDebug < 3.5)
+            {   // 3: RT texel r of lamp 0 - the baked lamp's brightness
+                dbgC = vec3(clamp(mDbg, 0.0, 1.0));
+            }
+            else if (uDebug < 4.5)
+            {   // 4: the final factor E/lEng
+                dbgC = clamp(factor, 0.0, 1.0);
+            }
+            else if (uDebug < 5.5)
+            {   // 5: baked bounce eInd
+                dbgC = eInd / (1.0 + eInd);
+            }
+            else if (uDebug < 6.5)
+            {   // 6: raw shadow map depth of lamp 0 along this direction
+                vec4 sl = shadowLookup(LAMP_POS[0].xyz, P, N);
+                float ti = floor(0.0 / 4.0 + 0.001);
+                float ch = 0.0 - ti * 4.0;
+                vec2 tile = vec2(ti - floor(ti / SH_COLS) * SH_COLS, floor(ti / SH_COLS));
+                float z = shadowDepth(sl.xyz, tile, ch);
+                dbg = z < 50000.0 ? z / 500.0 : 0.0;
+                dbgC = vec3(clamp(dbg, 0.0, 1.0));
+            }
+            else if (uDebug < 7.5)
+            {   // 7: baked direct/total ratio S from the probes
+                dbgC = vec3(clamp(S, 0.0, 1.0));
+            }
+            else
+            {   // 8: is this light in the engine's list marked baked? (fr.g)
+                dbgC = vec3(frDbg.g > -0.5 ? 0.0 : 1.0, frDbg.r, 0.0);
+            }
+            omw_FragColor.rgb = dbgC * IGI_HEADROOM;
+            return;
+        }
+
+        vec3 outc = lit * factor;
+        omw_FragColor.rgb = mix(outc, (omw.fogColor.rgb * IGI_HEADROOM), fog) + vec3((fract(52.9829189 * fract(dot(gl_FragCoord.xy + 5.588238 * mod(floor(omw.simulationTime * 60.0), 64.0), vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0);  // dither: no 8-bit bands after brightening; new pattern every frame
+    }
+}
+
+technique {
+    description = "Baked physical interior lighting: @CELL@";
+    author = "InteriorGI";
+    version = "0.6";
+    passes = flick, main;
+    pass_normals = true;
+    pass_lights = true;
+    dynamic = true;
+    flags = disable_exteriors, hidden;
+}

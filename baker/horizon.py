@@ -1,0 +1,244 @@
+"""Horizon maps: baked sun shadows for exteriors.
+
+Morrowind's sun always moves along the same path (weather.cpp: towards the
+sun ~ (400 o, -75, 400 - |400 o|), orbit o from -1 at sunrise to 1 at
+sunset).  So whether a point sees the sun depends on one number only, the
+orbit, and can be stored for every point once: the orbit at which the sun
+comes out from behind the things around (rise) and the one at which it
+disappears again (set).  At runtime the shader compares the current orbit
+with the two numbers: a sun shadow for every time of day, of everything
+static (terrain, buildings, rocks, trees), with no shadow map.
+
+Stored on a fine grid of points (spacing h, 32 game units = about 45 cm by
+default) near the surfaces only, in bricks of 4^3 points: for each point one
+bit per sun position along the orbit (NSTEP = 31 positions from sunrise to
+sunset): 1 = the sun is visible from there.  A point can see the sun in the
+morning, lose it behind a house at noon and see it again in the evening;
+two numbers (rise, set) could not hold that.
+  R, G, B   bits of positions 0..23 (8 per channel)
+  A         bits of positions 24..30 (7) + 128 = the point has data
+The shader reads the bits of the two positions around the current sun and
+blends them, and interpolates the 8 points around a surface point (soft
+edges about one grid spacing wide).
+"""
+import math
+import time
+
+import numpy as np
+from numba import njit, prange
+
+from tracer import intersect
+
+BR = 4            # points per brick edge
+NSTEP = 31        # sun positions traced along the orbit (31 bits per point)
+CELL = 8192.0
+
+
+def sun_dir(o, match_sun=True):
+    if match_sun:
+        v = np.array([400.0 * o, -75.0, 400.0 - abs(400.0 * o)])
+    else:
+        v = np.array([400.0 * o, -75.0, 100.0])
+    return v / np.linalg.norm(v)
+
+
+def orbit_dirs(match_sun=True):
+    o = np.linspace(-1.0, 1.0, NSTEP)
+    return o, np.array([sun_dir(x, match_sun) for x in o])
+
+
+def height_raster(lands, lo, hi):
+    """Terrain heights on the 128-unit land grid over [lo, hi] (game units);
+    -1e9 where there is no land.  Returns (array (nx, ny), origin)."""
+    gx0 = int(math.floor(lo[0] / CELL)); gy0 = int(math.floor(lo[1] / CELL))
+    gx1 = int(math.floor(hi[0] / CELL)); gy1 = int(math.floor(hi[1] / CELL))
+    nx = (gx1 - gx0 + 1) * 64 + 1
+    ny = (gy1 - gy0 + 1) * 64 + 1
+    R = np.full((nx, ny), -1e9, np.float32)
+    for gx in range(gx0, gx1 + 1):
+        for gy in range(gy0, gy1 + 1):
+            land = lands.get((gx, gy))
+            if land is None or land.get("heights") is None:
+                continue
+            H = np.asarray(land["heights"], np.float32)       # [iy, ix], 65 x 65
+            ox = (gx - gx0) * 64; oy = (gy - gy0) * 64
+            R[ox:ox + 65, oy:oy + 65] = H.T
+    return R, np.array([gx0 * CELL, gy0 * CELL])
+
+
+def heights_at(R, rorg, x, y):
+    fx = np.clip((x - rorg[0]) / 128.0, 0, R.shape[0] - 1.001)
+    fy = np.clip((y - rorg[1]) / 128.0, 0, R.shape[1] - 1.001)
+    ix = fx.astype(np.int64); iy = fy.astype(np.int64)
+    tx = fx - ix; ty = fy - iy
+    return ((1 - tx) * (1 - ty) * R[ix, iy] + tx * (1 - ty) * R[ix + 1, iy]
+            + (1 - tx) * ty * R[ix, iy + 1] + tx * ty * R[ix + 1, iy + 1])
+
+
+@njit(cache=True)
+def _tri_ranges(verts, tris, origin, h, dims, i):
+    a = verts[tris[i, 0]]; b = verts[tris[i, 1]]; c = verts[tris[i, 2]]
+    lo = np.empty(3, np.int64); hi = np.empty(3, np.int64)
+    for k in range(3):
+        mn = min(a[k], min(b[k], c[k])); mx = max(a[k], max(b[k], c[k]))
+        lo[k] = max(int(math.floor((mn - origin[k]) / h)) - 1, 0)
+        hi[k] = min(int(math.floor((mx - origin[k]) / h)) + 2, dims[k] - 1)
+    return lo, hi
+
+
+@njit(cache=True)
+def mark_bricks(verts, tris, origin, h, dims, bdims):
+    out = np.zeros((bdims[0], bdims[1], bdims[2]), np.uint8)
+    for i in range(tris.shape[0]):
+        lo, hi = _tri_ranges(verts, tris, origin, h, dims, i)
+        if lo[0] > hi[0] or lo[1] > hi[1] or lo[2] > hi[2]:
+            continue
+        for bx in range(lo[0] // BR, hi[0] // BR + 1):
+            for by in range(lo[1] // BR, hi[1] // BR + 1):
+                for bz in range(lo[2] // BR, hi[2] // BR + 1):
+                    out[bx, by, bz] = 1
+    return out
+
+
+@njit(cache=True)
+def mark_points(verts, tris, origin, h, dims, bid, mask):
+    """points within one spacing of a triangle's plane, inside its box"""
+    for i in range(tris.shape[0]):
+        lo, hi = _tri_ranges(verts, tris, origin, h, dims, i)
+        if lo[0] > hi[0] or lo[1] > hi[1] or lo[2] > hi[2]:
+            continue
+        a = verts[tris[i, 0]]; b = verts[tris[i, 1]]; c = verts[tris[i, 2]]
+        e1 = b - a; e2 = c - a
+        nx = e1[1] * e2[2] - e1[2] * e2[1]
+        ny = e1[2] * e2[0] - e1[0] * e2[2]
+        nz = e1[0] * e2[1] - e1[1] * e2[0]
+        nl = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if nl <= 0.0:
+            continue
+        nx /= nl; ny /= nl; nz /= nl
+        for x in range(lo[0], hi[0] + 1):
+            for y in range(lo[1], hi[1] + 1):
+                for z in range(lo[2], hi[2] + 1):
+                    px = origin[0] + x * h - a[0]; py = origin[1] + y * h - a[1]; pz = origin[2] + z * h - a[2]
+                    if abs(px * nx + py * ny + pz * nz) > 1.2 * h:
+                        continue
+                    k = bid[x // BR, y // BR, z // BR]
+                    if k >= 0:
+                        mask[k, x % BR, y % BR, z % BR] = 1
+
+
+@njit(parallel=True, cache=True)
+def trace_horizon(pts, sdirs, orbits, verts, tris, uv, col, tmat, town, mat_tex, mat_flags, mat_thr, atlas,
+                  bmin, bmax, ba, bb, order):
+    P = pts.shape[0]
+    S = sdirs.shape[0]
+    out = np.zeros((P, 4), np.uint8)   # A < 128: no data (inside a wall)
+    for p in prange(P):
+        ox, oy, oz = pts[p, 0], pts[p, 1], pts[p, 2]
+        # inside a solid object: most axis rays hit back faces
+        nb = 0
+        for a in range(6):
+            dx = 0.0; dy = 0.0; dz = 0.0
+            if a == 0: dx = 1.0
+            elif a == 1: dx = -1.0
+            elif a == 2: dy = 1.0
+            elif a == 3: dy = -1.0
+            elif a == 4: dz = 1.0
+            else: dz = -1.0
+            t, tri, bu, bv = intersect(ox, oy, oz, dx, dy, dz, 1e7, False,
+                                       verts, tris, uv, col, tmat, mat_tex, mat_flags, mat_thr, atlas,
+                                       bmin, bmax, ba, bb, order, p * 7 + a, town, -1)
+            if tri < 0:
+                continue
+            i0, i1, i2 = tris[tri, 0], tris[tri, 1], tris[tri, 2]
+            e1x = verts[i1, 0] - verts[i0, 0]; e1y = verts[i1, 1] - verts[i0, 1]; e1z = verts[i1, 2] - verts[i0, 2]
+            e2x = verts[i2, 0] - verts[i0, 0]; e2y = verts[i2, 1] - verts[i0, 1]; e2z = verts[i2, 2] - verts[i0, 2]
+            nx = e1y * e2z - e1z * e2y
+            ny = e1z * e2x - e1x * e2z
+            nz = e1x * e2y - e1y * e2x
+            if nx * dx + ny * dy + nz * dz > 0.0 and (mat_flags[tmat[tri]] & 7) == 0:
+                nb += 1
+        if nb >= 3:
+            continue
+        bits = 0
+        for st in range(S):
+            if sdirs[st, 2] <= 0.0:
+                continue
+            t, tri, bu, bv = intersect(ox, oy, oz, sdirs[st, 0], sdirs[st, 1], sdirs[st, 2], 1e7, True,
+                                       verts, tris, uv, col, tmat, mat_tex, mat_flags, mat_thr, atlas,
+                                       bmin, bmax, ba, bb, order, p * 131 + st, town, -1)
+            if tri < 0:
+                bits |= 1 << st
+        out[p, 0] = bits & 255
+        out[p, 1] = (bits >> 8) & 255
+        out[p, 2] = (bits >> 16) & 255
+        out[p, 3] = 128 | ((bits >> 24) & 127)
+    return out
+
+
+def bake_horizon(sc, lands, lo, hi, h=32.0, match_sun=True, log=print):
+    """Horizon data for the block [lo, hi] (x, y, game units)."""
+    v = sc["verts"]
+    inside = (v[:, 0] >= lo[0]) & (v[:, 0] <= hi[0]) & (v[:, 1] >= lo[1]) & (v[:, 1] <= hi[1])
+    zlo = v[inside, 2].min() - h
+    zhi = v[inside, 2].max() + h
+    origin = np.array([lo[0], lo[1], zlo], np.float64)
+    dims = np.array([int(math.ceil((hi[0] - lo[0]) / h)) + 1, int(math.ceil((hi[1] - lo[1]) / h)) + 1,
+                     int(math.ceil((zhi - zlo) / h)) + 1], np.int64)
+    bdims = (dims + BR - 1) // BR
+    # triangles inside the block (with a margin of one point)
+    tv = v[sc["tris"]]
+    tmin = tv.min(1); tmax = tv.max(1)
+    sel = ((tmax[:, 0] >= lo[0] - h) & (tmin[:, 0] <= hi[0] + h) &
+           (tmax[:, 1] >= lo[1] - h) & (tmin[:, 1] <= hi[1] + h))
+    tris = np.ascontiguousarray(sc["tris"][sel])
+    t0 = time.time()
+    bm = mark_bricks(v, tris, origin, h, dims, bdims)
+    bid = np.full(bdims, -1, np.int64)
+    nz = np.argwhere(bm > 0)
+    bid[nz[:, 0], nz[:, 1], nz[:, 2]] = np.arange(len(nz))
+    mask = np.zeros((len(nz), BR, BR, BR), np.uint8)
+    mark_points(v, tris, origin, h, dims, bid, mask)
+    k, x, y, z = np.nonzero(mask)
+    gi = nz[k] * BR + np.stack([x, y, z], 1)
+    pts = origin + gi * h
+    # under the terrain: no data
+    R, rorg = height_raster(lands, lo - CELL, hi + CELL)
+    gh = heights_at(R, rorg, pts[:, 0], pts[:, 1])
+    above = pts[:, 2] > gh - 2.0
+    gi = gi[above]; pts = pts[above]
+    log(f"  horizon: {len(pts)} points, spacing {h:g} ({len(nz)} bricks, {time.time() - t0:.1f}s)")
+    orbits, sd = orbit_dirs(match_sun)
+    t0 = time.time()
+    vals = trace_horizon(np.ascontiguousarray(pts), sd, orbits,
+                         sc["verts"], sc["tris"], sc["uv"], sc["col"], sc["tmat"], sc["town"],
+                         sc["mat_tex"], sc["mat_flags"], sc["mat_thr"], sc["atlas"],
+                         sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"])
+    log(f"  horizon traced in {time.time() - t0:.1f}s, "
+        f"{float((vals[:, 3] >= 128).mean()) * 100:.0f} % of the points outside walls")
+    return dict(origin=origin, spacing=float(h), dims=dims, idx=gi, vals=vals)
+
+
+def pack(hres):
+    """-> indirection volume (Z,Y,X,4) uint8, atlas volume (Z,Y,X,4) uint8, info"""
+    ok = hres["vals"][:, 3] >= 128
+    gi, vals = hres["idx"][ok], hres["vals"][ok]
+    bdims = (hres["dims"] + BR - 1) // BR
+    b = gi // BR
+    keys, inv = np.unique(b, axis=0, return_inverse=True)
+    inv = inv.reshape(-1)
+    n = max(len(keys), 1)
+    ax = int(math.ceil(n ** (1.0 / 3.0))); ay = ax; az = int(math.ceil(n / (ax * ay)))
+    if max(ax, ay, az) > 255:
+        raise ValueError("horizon: too many bricks for one region, bake a smaller block")
+    ind = np.zeros((bdims[0], bdims[1], bdims[2], 4), np.uint8)
+    slot = np.stack([np.arange(len(keys)) % ax, (np.arange(len(keys)) // ax) % ay,
+                     np.arange(len(keys)) // (ax * ay)], 1)
+    ind[keys[:, 0], keys[:, 1], keys[:, 2], :3] = slot
+    ind[keys[:, 0], keys[:, 1], keys[:, 2], 3] = 255
+    atl = np.zeros((ax * BR, ay * BR, az * BR, 4), np.uint8)
+    a = slot[inv] * BR + (gi - b * BR)
+    q = vals.astype(np.uint8)
+    atl[a[:, 0], a[:, 1], a[:, 2]] = q
+    tr = lambda q: np.ascontiguousarray(np.transpose(q, (2, 1, 0, 3)))  # noqa: E731
+    return tr(ind), tr(atl), dict(bdims=bdims, adims=np.array([ax, ay, az]) * BR)

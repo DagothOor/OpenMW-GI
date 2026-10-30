@@ -1,0 +1,448 @@
+sampler_3d igiLutDay {
+    source = "textures/interiorgi/igi_lut_day.dds";
+    min_filter = linear;
+    mag_filter = linear;
+    wrap_s = clamp_to_edge;
+    wrap_t = clamp_to_edge;
+    wrap_r = clamp_to_edge;
+}
+
+sampler_3d igiLutEvening {
+    source = "textures/interiorgi/igi_lut_evening.dds";
+    min_filter = linear;
+    mag_filter = linear;
+    wrap_s = clamp_to_edge;
+    wrap_t = clamp_to_edge;
+    wrap_r = clamp_to_edge;
+}
+
+sampler_3d igiLutNight {
+    source = "textures/interiorgi/igi_lut_night.dds";
+    min_filter = linear;
+    mag_filter = linear;
+    wrap_s = clamp_to_edge;
+    wrap_t = clamp_to_edge;
+    wrap_r = clamp_to_edge;
+}
+
+sampler_3d igiLutInterior {
+    source = "textures/interiorgi/igi_lut_interior.dds";
+    min_filter = linear;
+    mag_filter = linear;
+    wrap_s = clamp_to_edge;
+    wrap_t = clamp_to_edge;
+    wrap_r = clamp_to_edge;
+}
+
+render_target igiLum {
+    width_ratio = 0.125;
+    height_ratio = 0.125;
+    internal_format = rgba16f;
+    source_type = float;
+    source_format = rgba;
+    mipmaps = true;
+    min_filter = linear_mipmap_linear;
+    mag_filter = linear;
+}
+
+render_target igiCol {
+    width_ratio = 0.125;
+    height_ratio = 0.125;
+    internal_format = rgba16f;
+    source_type = float;
+    source_format = rgba;
+    mipmaps = true;
+    min_filter = linear_mipmap_linear;
+    mag_filter = linear;
+}
+
+render_target igiWhite {
+    width = 1;
+    height = 1;
+    internal_format = rgba16f;
+    source_type = float;
+    source_format = rgba;
+    min_filter = nearest;
+    mag_filter = nearest;
+    clear_color = vec4(1.0, 1.0, 1.0, 1.0);
+}
+
+render_target igiAdapt {
+    width = 1;
+    height = 1;
+    internal_format = rg16f;
+    source_type = float;
+    source_format = rg;
+    min_filter = nearest;
+    mag_filter = nearest;
+    clear_color = vec4(0.0, -5.0, 0.0, 1.0);
+}
+
+uniform_float uKey {
+    default = 0.13;
+    min = 0.01;
+    max = 0.8;
+    step = 0.005;
+    static = true;
+    description = "Exteriors: linear brightness the log-average of the view is brought to. 0.13 = median of vanilla Skyrim daytime exterior screenshots (UESP, 12 towns).";
+}
+
+uniform_float uKeyInterior {
+    default = 0.025;
+    min = 0.002;
+    max = 0.5;
+    step = 0.001;
+    static = true;
+    description = "Interiors: same. 0.025 = median of vanilla Skyrim interiors lit by candles and lanterns, without fireplaces or daylight (UESP, 15 screenshots).";
+}
+
+uniform_float uAmountInteriorBright {
+    default = 1.0;
+    min = 0.0;
+    max = 1.0;
+    step = 0.05;
+    static = true;
+    description = "Interiors brighter than uKeyInterior (looking at a lit wall, a fire): how much is compensated. 1 = fully, as the eye adapts to bright light.";
+}
+
+uniform_float uAmountInterior {
+    default = 0.75;
+    min = 0.0;
+    max = 1.0;
+    step = 0.05;
+    static = true;
+    description = "Interiors darker than uKeyInterior: how much they are brightened (1 = every room equally bright). The eye cannot fully adapt to darkness, dark rooms stay darker.";
+}
+
+uniform_float uMinEV {
+    default = -1.0;
+    min = -6.0;
+    max = 0.0;
+    step = 0.25;
+    static = true;
+    description = "Strongest darkening, in EV.";
+}
+
+uniform_float uMaxEV {
+    default = 8.0;
+    min = 0.0;
+    max = 12.0;
+    step = 0.25;
+    static = true;
+    description = "Strongest brightening, in EV.";
+}
+
+uniform_float uBias {
+    default = 0.0;
+    min = -3.0;
+    max = 3.0;
+    step = 0.1;
+    static = true;
+    description = "Extra exposure in EV.";
+}
+
+uniform_float uAmount {
+    default = 0.5;
+    min = 0.0;
+    max = 1.0;
+    step = 0.05;
+    static = true;
+    description = "Exteriors brighter than uKey: how much of the difference is compensated, 1 = full, 0 = none.";
+}
+
+uniform_float uAmountDark {
+    default = 0.3;
+    min = 0.0;
+    max = 1.0;
+    step = 0.05;
+    static = true;
+    description = "Exteriors darker than uKey (night): how much they are brightened.";
+}
+
+uniform_float uWhiteEV {
+    default = 4.5;
+    min = 1.0;
+    max = 10.0;
+    step = 0.25;
+    static = true;
+    description = "Tone curve: brightness that becomes white, in EV above the exterior key (after the exposure; the same for interiors). Lower = more compression.";
+}
+
+uniform_float uLutStrength {
+    default = 0.0;
+    min = 0.0;
+    max = 1.0;
+    step = 0.05;
+    static = true;
+    description = "Colour grade from reference images (3D LUTs, fit_lut.py): 0 = off (default until the LUTs are fitted again from screenshots with the bounce fixed), 1 = full. One LUT per condition (day, evening, night, interiors), blended by the sun's height.";
+}
+
+uniform_float uLutDebug {
+    default = 0.0;
+    min = 0.0;
+    max = 2.0;
+    step = 1.0;
+    static = true;
+    description = "Debug: 1 = left half of the screen without the colour grade, right half with it; 2 = show which LUT is used (red day, green evening, blue night, white interior).";
+}
+
+uniform_float uHeadroomEV {
+    default = 2.0;
+    min = 0.0;
+    max = 4.0;
+    step = 1.0;
+    static = true;
+    description = "Headroom of the InteriorGI core shaders (IGI_HEADROOM in fog.glsl and sky.frag): the scene is drawn this many EV darker so that bright light is not cut off by the 8-bit frame; here it is brightened back. Must match the core shaders (2 EV = IGI_HEADROOM 0.5325; 0 = core shaders without headroom).";
+}
+
+uniform_float uWhiteBalanceInterior {
+    default = 0.7;
+    min = 0.0;
+    max = 1.0;
+    step = 0.02;
+    static = true;
+    description = "Interiors: how far the eye adapts to the colour of warm light (chromatic adaptation, CAT02): 0 = none (camera with daylight white balance), 1 = full. The eye does not adapt fully to warm, dim light (candle light still looks warm); 0.7 = most of the way. Flames themselves (above the white point) and cool light are not corrected.";
+}
+
+uniform_float uWhiteBalance {
+    default = 0.0;
+    min = 0.0;
+    max = 1.0;
+    step = 0.02;
+    static = true;
+    description = "Exteriors: the same. 0 = off.";
+}
+
+uniform_float uSpeedDarken {
+    default = 1.5;
+    min = 0.05;
+    max = 20.0;
+    step = 0.05;
+    static = true;
+    description = "Adaptation speed when the view gets brighter (1/seconds). The eye darkens fast.";
+}
+
+uniform_float uSpeedBrighten {
+    default = 0.4;
+    min = 0.02;
+    max = 20.0;
+    step = 0.02;
+    static = true;
+    description = "Adaptation speed when the view gets darker (1/seconds). The eye opens up slowly.";
+}
+
+fragment lum(target=igiLum, rt1=igiAdapt) {
+    // InteriorGI eye adaptation, step 1: log of the linear luminance of every
+    // pixel, weighted towards the centre of the view.  The sky is left out:
+    // its brightness in the game is set by the weather, not by the light that
+    // falls on the ground, and metering on it made the exposure jump.
+    // b carries the current exposure (for the adaptation speed).
+    omw_In vec2 omw_TexCoord;
+
+    void main()
+    {
+        vec3 c = omw_GetLastShader(omw_TexCoord).rgb * exp2(uHeadroomEV / 2.2);
+        float L = dot(pow(max(c, vec3(0.0)), vec3(2.2)), vec3(0.2126, 0.7152, 0.0722));
+        L = max(L, 1.0 / 4096.0);
+        vec2 d = omw_TexCoord - vec2(0.5);
+        float w = exp(-dot(d, d) * 6.0);
+        if (omw_GetDepth(omw_TexCoord) >= 0.999999)
+            w *= 0.02;
+        float ev = omw_Texture2D(igiAdapt, vec2(0.5, 0.5)).r;
+        omw_FragColor = vec4(w * log2(L), w, ev, 1.0);
+    }
+}
+
+fragment adapt(target=igiAdapt, rt1=igiLum, blend=(add, src_alpha, one_minus_src_alpha)) {
+    // step 3: exposure (EV) that brings the average towards the key, reached
+    // exponentially over time (render target keeps last frame's value,
+    // blending with alpha k: ev = k * target + (1 - k) * ev).  Darkening is
+    // fast, opening up in the dark is slow, as in the eye.
+    // g = average log luminance (for the local adaptation).
+    omw_In vec2 omw_TexCoord;
+
+    void main()
+    {
+        vec4 m = omw_Texture2D(igiLum, vec2(0.5, 0.5), 20.0);
+        float avgLog = m.r / max(m.g, 1e-6);
+        float cur = m.b;
+        float diff;
+        float amount;
+        if (omw.isInterior)
+        {
+            diff = log2(uKeyInterior) - avgLog;
+            amount = diff > 0.0 ? uAmountInterior : uAmountInteriorBright;
+        }
+        else
+        {
+            diff = log2(uKey) - avgLog;
+            amount = diff > 0.0 ? uAmountDark : uAmount;
+        }
+        float target = clamp(diff * amount, uMinEV, uMaxEV);
+        float speed = target < cur ? uSpeedDarken : uSpeedBrighten;
+        float k = 1.0 - exp(-max(omw.deltaSimulationTime, 0.0) * speed);
+        omw_FragColor = vec4(target, avgLog, 0.0, k);
+    }
+}
+
+fragment col(target=igiCol) {
+    // colour of the light in the view: average linear colour (grey world),
+    // weighted towards the centre, the sky left out
+    omw_In vec2 omw_TexCoord;
+
+    void main()
+    {
+        vec3 raw = max(omw_GetLastShader(omw_TexCoord).rgb, vec3(0.0));
+        vec3 c = pow(raw, vec3(2.2));
+        vec2 d = omw_TexCoord - vec2(0.5);
+        float w = exp(-dot(d, d) * 6.0);
+        // leave out sky and bright emitter pixels (flames/lanterns) whose channels clip
+        float mx = max(max(raw.r, raw.g), raw.b);
+        w *= 1.0 - smoothstep(0.45, 0.75, mx);
+        if (omw_GetDepth(omw_TexCoord) >= 0.999999)
+            w *= 0.02;
+        omw_FragColor = vec4(c * w, w);
+    }
+}
+
+fragment white(target=igiWhite, rt1=igiCol, blend=(add, src_alpha, one_minus_src_alpha)) {
+    // the illuminant estimate, normalised to luminance 1, reached over time
+    // like the exposure (the eye re-adapts in a few seconds)
+    omw_In vec2 omw_TexCoord;
+
+    void main()
+    {
+        vec4 m = omw_Texture2D(igiCol, vec2(0.5, 0.5), 20.0);
+        vec3 c = m.rgb / max(m.a, 1e-6);
+        float Y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        vec3 w = Y > 1e-6 ? c / Y : vec3(1.0);
+        // only warm light (flames) is corrected, towards neutral and never
+        // past it: the average colour of the view is also the colour of the
+        // surfaces (blue walls, green moss), not only of the light, and
+        // correcting those turned the picture blue
+        // Only correct the red-blue tilt of warm light, keeping green anchored
+        // to luminance 1 so walls never turn green or cyan
+        float warm = w.r > w.b ? clamp((w.r - 1.0) / max(w.r, 1e-4) * 1.5, 0.0, 1.0) : 0.0;
+        vec3 wTarget = vec3(w.r, 1.0, max(w.b, 0.35));
+        wTarget /= dot(wTarget, vec3(0.2126, 0.7152, 0.0722));
+        w = mix(vec3(1.0), wTarget, warm);
+        float k = 1.0 - exp(-max(omw.deltaSimulationTime, 0.0) * 0.7);
+        omw_FragColor = vec4(clamp(w, vec3(0.05), vec3(20.0)), k);
+    }
+}
+
+fragment main(rt1=igiAdapt, rt2=igiWhite) {
+    // step 4: exposure in linear light and a global tone curve.  The curve is
+    // the same for every pixel and only rises with brightness, so the order
+    // of brightness is kept: ground in shade stays darker than the sky, as
+    // physically it must (local HDR methods like phone photos break that).
+    // Extended Reinhard on luminance: white point uWhiteEV above the exterior key,
+    // colour kept; what still exceeds 1 loses saturation towards white.
+    omw_In vec2 omw_TexCoord;
+
+    void main()
+    {
+        vec4 c = omw_GetLastShader(omw_TexCoord);
+        // Dither noise, a new pattern every frame (60 per second, 64 patterns):
+        // a pattern fixed on the screen is seen as grain, a changing one is
+        // averaged by the eye into a smooth gradient.
+        float tf = mod(floor(omw.simulationTime * 60.0), 64.0);
+        vec2 dc = gl_FragCoord.xy + 5.588238 * tf;
+        float ign1 = fract(52.9829189 * fract(dot(dc, vec2(0.06711056, 0.00583715))));
+        float ign2 = fract(52.9829189 * fract(dot(dc.yx + vec2(19.0, 47.0), vec2(0.06711056, 0.00583715))));
+        // dither before the headroom is undone: the frame buffer is 8 bit and the
+        // sky's gradient is already stepped there; this noise is amplified by the
+        // same factor the steps are (~2 EV), so steps become noise instead of bands
+        c.rgb = max(c.rgb + vec3((ign1 + ign2 - 1.0) * 1.0 / 255.0), vec3(0.0));
+        c.rgb *= exp2(uHeadroomEV / 2.2);   // undo the headroom of the core shaders
+        float ev = omw_Texture2D(igiAdapt, vec2(0.5, 0.5)).r + uBias;
+        vec3 lin = pow(max(c.rgb, vec3(0.0)), vec3(2.2)) * exp2(ev);
+        // chromatic adaptation (the eye's white balance), von Kries in the CAT02
+        // cone space: each cone signal scaled by D * (white / illuminant) + 1 - D
+        float D = omw.isInterior ? uWhiteBalanceInterior : uWhiteBalance;
+        // the light sources themselves (flames, glowing lanterns) keep their colour:
+        // detect them both by raw pre-exposure brightness (near the 8-bit ceiling)
+        // and by post-exposure luminance
+        float rawMax = max(max(c.r, c.g), c.b);
+        float Ys = dot(lin, vec3(0.2126, 0.7152, 0.0722));
+        float isFlame = max(smoothstep(0.75, 1.15, rawMax), smoothstep(0.35, 1.2, Ys / (uKey * exp2(uWhiteEV))));
+        D *= 1.0 - isFlame;
+        if (D > 0.0 && omw_GetDepth(omw_TexCoord) < 0.999999)
+        {
+            const mat3 RGB2LMS = mat3(0.390405, 0.070842, 0.023108, 0.549941, 0.963172, 0.128021, 0.008926, 0.001358, 0.936245);
+            const mat3 LMS2RGB = mat3(2.858468, -0.210182, -0.041812, -1.628788, 1.158201, -0.118169, -0.024891, 0.000324, 1.068666);
+            vec3 wi = RGB2LMS * omw_Texture2D(igiWhite, vec2(0.5, 0.5)).rgb;   // illuminant
+            vec3 wr = RGB2LMS * vec3(1.0);                                      // D65 white, same luminance
+            vec3 g = D * wr / max(wi, vec3(1e-4)) + (1.0 - D);
+            lin = max(LMS2RGB * (g * (RGB2LMS * lin)), vec3(0.0));
+        }
+        // The sun disc and its glow are drawn by the engine clipped at 1 (the
+        // frame is 8 bit): their real brightness is many times higher.  Near
+        // the sun, the saturated sky is brightened back (inverse of the
+        // clipping) so that it clips to white again after the exposure, as a
+        // camera or the eye would see it, scaled by how much sun the weather
+        // lets through.
+        if (omw_GetDepth(omw_TexCoord) >= 0.999999)
+        {
+            vec3 dir = normalize(omw_GetWorldPosFromUV(omw_TexCoord) - omw.eyePos.xyz);
+            // only the sun disc (radius 0.27 deg, the engine draws it a few
+            // times larger: up to ~2 deg) and only where the engine clipped it
+            float near = smoothstep(0.99939, 0.99985, dot(dir, normalize(omw.sunPos.xyz)));
+            float sat = smoothstep(0.97, 1.0, max(max(c.r, c.g), c.b));
+            lin *= 1.0 + 63.0 * near * sat * clamp(omw.sunVis, 0.0, 1.0);
+        }
+        float Y = max(dot(lin, vec3(0.2126, 0.7152, 0.0722)), 1e-6);
+        // white point after the exposure, the same everywhere: the exposure
+        // already brings the scene to the screen's range; tying it to the
+        // interior key put it 4.5 EV above a dim room's average, so a wall
+        // lit by a torch (20-40 times the average) went white
+        float W = uKey * exp2(uWhiteEV);
+        float Yt = Y * (1.0 + Y / (W * W)) / (1.0 + Y);
+        vec3 o = lin * (Yt / Y);
+        float mx = max(max(o.r, o.g), o.b);
+        if (mx > 1.0)
+        {
+            float keep = clamp((1.0 - min(Yt, 1.0)) / max(mx - Yt, 1e-4), 0.0, 1.0);
+            // keep a warm golden core in flames instead of bleaching to pure white
+            keep = omw.isInterior ? max(keep, 0.35) : keep;
+            o = mix(vec3(min(Yt, 1.0)), o, keep);
+        }
+        vec3 enc = pow(clamp(o, 0.0, 1.0), vec3(1.0 / 2.2));
+        // Colour grade: 3D LUTs fitted from pairs of screenshots and graded
+        // reference images (fit_lut.py), one per lighting condition, blended
+        // by the sun's height: day above ~15 deg, evening around the horizon,
+        // night below it; interiors their own.
+        {
+            float sz = normalize(omw.sunPos.xyz).z;
+            float wInt = omw.isInterior ? 1.0 : 0.0;
+            float wNight = (1.0 - wInt) * (1.0 - smoothstep(-0.06, 0.02, sz));
+            float wDay = (1.0 - wInt) * smoothstep(0.15, 0.35, sz);
+            float wEve = max(1.0 - wInt - wNight - wDay, 0.0);
+            vec3 lc = (enc * 16.0 + 0.5) / 17.0;
+            vec3 graded = wInt * omw_Texture3D(igiLutInterior, lc).rgb + wNight * omw_Texture3D(igiLutNight, lc).rgb
+                        + wDay * omw_Texture3D(igiLutDay, lc).rgb + wEve * omw_Texture3D(igiLutEvening, lc).rgb;
+            float k = uLutStrength;
+            if (uLutDebug > 0.5 && uLutDebug < 1.5 && omw_TexCoord.x < 0.5)
+                k = 0.0;
+            enc = mix(enc, graded, k);
+            if (uLutDebug > 1.5)
+                enc = mix(enc, vec3(wDay, wEve, wNight) + vec3(wInt), 0.5);
+        }
+        // Output dither sized by how far this frame's 8-bit steps were
+        // stretched on the way here (design doc 7, measured): the scene comes
+        // 2 EV dark (headroom) and the eye adaptation lifts it by exp2(ev) in
+        // linear light, exp2(ev/2.2) in the gamma space written here.  The
+        // pattern changes every frame (see the top), so it averages out.
+        float gain = clamp(exp2(ev / 2.2), 1.0, 6.0);
+        omw_FragColor = vec4(enc + vec3((ign1 + ign2 - 1.0) * gain / 255.0), c.a);
+    }
+}
+
+
+technique {
+    description = "InteriorGI eye adaptation: exposure from the average brightness of the view, then a global tone curve that keeps the order of brightness, in linear light.";
+    author = "InteriorGI";
+    version = "0.13";
+    passes = lum, adapt, col, white, main;
+    dynamic = true;
+}

@@ -1,0 +1,155 @@
+render_target @RT@ {
+    width = 128;
+    height = 2;
+    internal_format = rgba16f;
+    source_type = float;
+    source_format = rgba;
+    min_filter = nearest;
+    mag_filter = nearest;
+    clear_color = vec4(1.0, 1.0, 1.0, 1.0);
+}
+
+uniform_float uFlicker {
+    default = 1.0;
+    min = 0.0;
+    max = 3.0;
+    step = 0.1;
+    static = false;
+    description = "Flame flicker amplitude, 1 = default.";
+}
+
+uniform_vec4 uFlick {
+    default = vec4(0.0, 0.0, 0.0, 0.0);
+    size = 64;
+    static = false;
+    description = "Flickering lights near the player, set by scripts/interiorgi/player.lua: xyz position, w = type * 1000 + seed.";
+}
+
+fragment flick(target=@RT@) {
+    omw_In vec2 omw_TexCoord;
+
+    // Row 0: one texel per light of the engine light list; row 1: one per
+    // baked lamp of the cell.  Brightness multiplier
+    // (of luminous flux, linear) of that light this frame.
+    // The engine flicker is switched off by InteriorGI.esp (it swings the
+    // brightness between 25 % and 100 %).  Instead a flame gets smooth
+    // random noise of a few per cent with slow "draught" modulation,
+    // a magic glow a gentle pulse.  Types: 1 flicker, 2 slow flicker,
+    // 3 pulse, 4 slow pulse.
+    // Lights are recognised by position: first the exact baked list of
+    // this cell (w = shadow map slot * 8 + flicker type), then the list sent
+    // by the Lua script (carried torches; w = type * 1000 + seed), nearest
+    // within FLICK_RADIUS.
+    // Output per light: r = flicker multiplier, g = shadow map slot or -1,
+    // b = radius of the lamp's glowing part.
+    const int NFLICK = @NFLICK@;
+    const vec4 FLICK[NFLICK] = vec4[NFLICK](@FLICK@);
+    // radius of the glowing part of each baked lamp (soft shadows)
+    const float LSIZE[NFLICK] = float[NFLICK](@LSIZE@);
+    const float FLICK_RADIUS = 160.0;
+    const float TAU = 6.2831853;
+
+    float h1(float n)
+    {
+        return fract(sin(n * 12.9898 + 4.1414) * 43758.5453);
+    }
+
+    // smooth value noise in [-1, 1], one random value per unit of t
+    float vnoise(float t, float seed)
+    {
+        float i = floor(t);
+        float f = fract(t);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(h1(i + seed * 17.0), h1(i + 1.0 + seed * 17.0), f) * 2.0 - 1.0;
+    }
+
+    // brightness multiplier of a light with code = type * 1000 + seed
+    float flickMul(float code)
+    {
+        float type = floor(code / 1000.0 + 0.001);
+        float seed = code - type * 1000.0;
+        float t = omw.simulationTime;
+        float n = 0.0;
+        float amp = 0.0;
+        if (type > 0.5 && type < 2.5)
+        {
+            // flame: noise around the flame's own frequency
+            // (small flame fast, large flame slow), amplitude slowly
+            // modulated as by draughts
+            float fr = type < 1.5 ? 9.0 : 3.5;
+            n = 0.65 * vnoise(t * fr, seed) + 0.35 * vnoise(t * fr * 2.3, seed + 37.0);
+            float gust = clamp(0.7 + 0.8 * vnoise(t * 0.25, seed + 91.0), 0.2, 1.5);
+            amp = (type < 1.5 ? 0.08 : 0.10) * gust;
+        }
+        else if (type > 2.5 && type < 3.5)
+        {
+            n = sin(TAU * 1.0 * t + seed);
+            amp = 0.15;
+        }
+        else if (type > 3.5)
+        {
+            n = sin(TAU * 0.35 * t + seed);
+            amp = 0.12;
+        }
+        return max(1.0 + uFlicker * amp * n, 0.0);
+    }
+
+    void main()
+    {
+        int i = int(floor(omw_TexCoord.x * 128.0));
+        if (omw_TexCoord.y > 0.5)
+        {
+            // second row: the baked lamps of this cell by index (shadow slot)
+            float mk = 1.0;
+            if (i < NFLICK)
+            {
+                float sl = floor(FLICK[i].w / 8.0 + 0.001);
+                float ft = FLICK[i].w - sl * 8.0;
+                mk = flickMul(ft * 1000.0 + mod(sl * 37.0, 997.0));
+            }
+            omw_FragColor = vec4(mk, 0.0, 0.0, 1.0);
+            return;
+        }
+        float m = 1.0;
+        float slot = -1.0;
+        float lsize = 0.0;
+        if (i < omw_GetPointLightCount())
+        {
+            vec3 lp = omw_GetPointLightWorldPos(i);
+            float code = 0.0;
+            bool found = false;
+            for (int k = 0; k < NFLICK; ++k)
+            {
+                vec3 dv = FLICK[k].xyz - lp;
+                if (dot(dv, dv) < 16.0)
+                {
+                    slot = floor(FLICK[k].w / 8.0 + 0.001);
+                    lsize = LSIZE[k];
+                    float ft = FLICK[k].w - slot * 8.0;
+                    code = ft * 1000.0 + mod(slot * 37.0, 997.0);
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+            {
+                float best = FLICK_RADIUS * FLICK_RADIUS;
+                for (int k = 0; k < 64; ++k)
+                {
+                    vec4 f = uFlick[k];
+                    if (f.w < 0.5)
+                        break;
+                    vec3 dv = f.xyz - lp;
+                    float d2 = dot(dv, dv);
+                    if (d2 < best)
+                    {
+                        best = d2;
+                        code = f.w;
+                    }
+                }
+            }
+            m = flickMul(code);
+        }
+        omw_FragColor = vec4(m, slot, lsize, 1.0);
+    }
+}
