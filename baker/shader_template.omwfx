@@ -42,7 +42,7 @@ uniform_float uDebug {
     max = 9.0;
     step = 1.0;
     static = false;
-    description = "Diagnostic view, not for playing. 9 = the engine's lighting alone (no baked light), to compare. 0 = normal. 1 = baked lamp light with shadows (dMap). 2 = visibility of lamp 0 (white lit, black shadowed). 3 = brightness baked into lamp 0. 4 = final factor E/lEng. 5 = baked bounced light. 6 = depth of lamp 0's shadow map along this direction (black = nothing hit within 500 units). 7 = baked shadow ratio from the probes. 8 = red = light not marked baked, green = its brightness.";
+    description = "Diagnostic view, not for playing. 9 = the engine's lighting alone (no baked light), to compare. 0 = normal. 1 = baked lamp light with shadows (dMap). 2 = visibility of lamp 0 (white lit, black shadowed). 3 = brightness baked into lamp 0. 4 = final factor E/lEng (grey = unchanged, white = +2 EV, black = -2 EV). 5 = baked bounced light. 6 = depth of lamp 0's shadow map along this direction (black = nothing hit within 500 units). 7 = baked shadow ratio from the probes. 8 = red = light not marked baked, green = its brightness.";
 }
 
 uniform_float uStrength {
@@ -555,8 +555,8 @@ fragment main(rt1=@RT@) {
                 dbgC = vec3(clamp(mDbg, 0.0, 1.0));
             }
             else if (uDebug < 4.5)
-            {   // 4: the final factor E/lEng
-                dbgC = clamp(factor, 0.0, 1.0);
+            {   // 4: the final factor E/lEng, grey = unchanged, white = +2 EV, black = -2 EV
+                dbgC = clamp(0.5 + 0.25 * log2(max(E / lEng, vec3(1e-4))), 0.0, 1.0);
             }
             else if (uDebug < 5.5)
             {   // 5: baked bounce eInd

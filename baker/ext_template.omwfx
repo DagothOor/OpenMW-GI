@@ -151,7 +151,7 @@ uniform_float uDebug {
     max = 9.0;
     step = 1.0;
     static = false;
-    description = "Diagnostic view, not for playing (set from the game: Options, Scripts, InteriorGI). 0 = normal. 4 = final factor on the engine lighting. 5 = baked bounced light (sun and sky). 9 = the engine's lighting alone, to compare.";
+    description = "Diagnostic view, not for playing (set from the game: Options, Scripts, InteriorGI). 0 = normal. 1 = sun visibility, all shadows joined. 2 = the engine's shadow map alone. 3 = screen space shadow of the sun alone. 4 = factor on the engine lighting (grey = unchanged, white = +2 EV, black = -2 EV). 5 = baked bounced light (sun and sky). 6 = baked sky visibility. 7 = green: baked data here, red: none (open sky model). 8 = lamps, red: removed by their screen space shadows. 9 = the engine's lighting alone, to compare.";
 }
 
 uniform_float uStrength {
@@ -924,12 +924,28 @@ fragment main {
             else
             {
                 vec3 dbgC = vec3(0.0);
-                if (uDebug > 3.5 && uDebug < 4.5)
-                    dbgC = clamp(factor, 0.0, 1.0);
-                else if (uDebug > 4.5 && uDebug < 5.5)
-                {
+                if (uDebug < 1.5)
+                    dbgC = vec3(cs > 0.0 ? Sphys : 0.0);   // 1: sun visibility, all shadows joined
+                else if (uDebug < 2.5)
+                    dbgC = vec3(S);                        // 2: the engine's shadow map alone
+                else if (uDebug < 3.5)                     // 3: screen space shadow of the sun alone
+                    dbgC = vec3(cs > 0.0 ? contactShadow(P, N, l, uContactLength, rnd) : 0.0);
+                else if (uDebug < 4.5)                     // 4: factor on the engine lighting, grey = unchanged, +-2 EV
+                    dbgC = clamp(0.5 + 0.25 * log2(max(E / lEng, vec3(1e-4))), 0.0, 1.0);
+                else if (uDebug < 5.5)
+                {                                          // 5: baked bounced light (sky and sun)
                     vec3 b = Asky * bsky + sun * bsun;
                     dbgC = b / (1.0 + b);
+                }
+                else if (uDebug < 6.5)
+                    dbgC = vec3(vsky);                     // 6: baked sky visibility (occlusion of the sky)
+                else if (uDebug < 7.5)                     // 7: green = probes here, red = no baked data (open sky model)
+                    dbgC = found > 0.5 ? vec3(0.0, 0.6, 0.0) : vec3(0.8, 0.0, 0.0);
+                else
+                {                                          // 8: lamps; red = removed by their screen space shadows
+                    vec3 lp = lampsPhys / (1.0 + lampsPhys);
+                    vec3 ls = (lamps - lampsPhys) / (1.0 + lamps);
+                    dbgC = lp + vec3(dot(ls, LW), 0.0, 0.0);
                 }
                 omw_FragColor.rgb = dbgC * IGI_HEADROOM;
                 return;
