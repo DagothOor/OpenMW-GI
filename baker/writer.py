@@ -376,19 +376,6 @@ def write_lua(out_dir, mapping, records=None):
 SCRIPTS = ("player.lua", "moons.lua", "moonmath.lua")
 
 
-def copy_luts(out_dir):
-    """colour grading LUTs used by igi_exposure (fit_lut.py)"""
-    src = os.path.join(HERE, "luts")
-    dst = os.path.join(out_dir, "textures", "interiorgi")
-    os.makedirs(dst, exist_ok=True)
-    for fn in os.listdir(src):
-        if fn.endswith(".dds"):
-            with open(os.path.join(src, fn), "rb") as f:
-                b = f.read()
-            with open(os.path.join(dst, fn), "wb") as f:
-                f.write(b)
-
-
 def write_scripts(out_dir):
     """player.lua (cell shaders, settings), moons.lua + moonmath.lua (night
     light from the moons) and their registration"""
@@ -401,7 +388,25 @@ def write_scripts(out_dir):
             f.write(t)
     with open(os.path.join(out_dir, "InteriorGI.omwscripts"), "w", encoding="utf-8", newline="\n") as f:
         f.write("PLAYER: scripts/interiorgi/player.lua\nPLAYER: scripts/interiorgi/moons.lua\n")
-    copy_luts(out_dir)
+    write_sun_flash(out_dir)
+
+
+def write_sun_flash(out_dir):
+    """Empty (fully transparent) replacement of the engine's sun flash
+    texture.  OpenMW draws the flash around the sun AFTER the scene with the
+    depth test off (skyutil.cpp, Sun::createSunFlash), so the glow lies over
+    houses and hills in front of the sun and whitens them.  The glow of the
+    sky around the sun comes from the eye adaptation and the tone curve
+    (igi_exposure), so the flash quad is not needed."""
+    d = os.path.join(out_dir, "textures")
+    os.makedirs(d, exist_ok=True)
+    w = h = 4
+    header = struct.pack("<4sIIIIIII", b"DDS ", 124, 0x1 | 0x2 | 0x4 | 0x1000 | 0x8, h, w, w * 4, 0, 1)
+    header += b"\0" * 44
+    pixfmt = struct.pack("<IIIIIIII", 32, 0x41, 0, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000)
+    caps = struct.pack("<IIIII", 0x1000, 0, 0, 0, 0)
+    with open(os.path.join(d, "tx_sun_flash_grey_05.dds"), "wb") as f:
+        f.write(header + pixfmt + caps + bytes(w * h * 4))
 
 
 def copy_l10n(out_dir):

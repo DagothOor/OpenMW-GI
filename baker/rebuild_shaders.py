@@ -166,7 +166,6 @@ def main():
         shutil.copyfile(os.path.join(HERE, "exposure.omwfx"), os.path.join(sh_dir, "igi_exposure.omwfx"))
         writer.write_scripts(args.out)
         writer.copy_l10n(args.out)
-        writer.copy_luts(args.out)
         full = writer.write_cells(args.out, {})
         import bake_exteriors
         bake_exteriors.write_registry(args.out)

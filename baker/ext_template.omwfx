@@ -819,14 +819,26 @@ fragment main {
         }
         else if (!nightOnly && cs > 0.0)
         {
+            // Near: the engine's shadow map (softened); far: none.  The baked
+            // horizon shadow is joined (min) at EVERY distance, and the screen
+            // space shadow too, so the shadows of houses and hills are the same
+            // on both sides of the shadow map's end; only the fine detail that
+            // the bake does not have (characters, small things) fades out
+            // there.  Before, the near side had only the shadow map and the far
+            // side only the horizon map: two differently made shadows met on a
+            // visible line.
             float halfAngle = mix(0.0436, 0.00465, sunVis);
             float bd = blockerDistance(P, N, l, 1024.0, rnd);
             float Rpen = bd < 1024.0 ? halfAngle * bd : 0.0;   // not found: no widening
-            Sphys = softSunShadow(P, N, S, rnd, Rpen);
+            float wf = smoothstep(0.8 * uShadowDistance, 0.9 * uShadowDistance, length(P - omw.eyePos.xyz));
+            float Smap = wf < 1.0 ? softSunShadow(P, N, S, rnd, Rpen) : 1.0;
+            Smap = mix(Smap, 1.0, wf);
+            if (hFound > 0.5)
+                Sphys = min(Smap, Sh);
+            else
+                Sphys = mix(Smap, dvis, wf);   // no horizon data here: the probes' sun visibility far away
             if (Sphys > 0.0)
                 Sphys = min(Sphys, contactShadow(P, N, l, uContactLength, rnd));
-            float wf = smoothstep(0.8 * uShadowDistance, 0.9 * uShadowDistance, length(P - omw.eyePos.xyz));
-            Sphys = mix(Sphys, hFound > 0.5 ? Sh : dvis, wf);
         }
 
         vec3 ground = GROUND_ALBEDO * (A + sunEng * max(l.z, 0.0));
