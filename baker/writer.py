@@ -389,6 +389,7 @@ def write_scripts(out_dir):
     with open(os.path.join(out_dir, "InteriorGI.omwscripts"), "w", encoding="utf-8", newline="\n") as f:
         f.write("PLAYER: scripts/interiorgi/player.lua\nPLAYER: scripts/interiorgi/moons.lua\n")
     write_sun_flash(out_dir)
+    copy_luts(out_dir)
 
 
 def write_sun_flash(out_dir):
@@ -407,6 +408,20 @@ def write_sun_flash(out_dir):
     caps = struct.pack("<IIIII", 0x1000, 0, 0, 0, 0)
     with open(os.path.join(d, "tx_sun_flash_grey_05.dds"), "wb") as f:
         f.write(header + pixfmt + caps + bytes(w * h * 4))
+
+
+
+def copy_luts(out_dir):
+    """colour grading LUTs used by igi_exposure (fit_lut.py)"""
+    src = os.path.join(HERE, "luts")
+    dst = os.path.join(out_dir, "textures", "interiorgi")
+    os.makedirs(dst, exist_ok=True)
+    for fn in os.listdir(src):
+        if fn.endswith(".dds"):
+            with open(os.path.join(src, fn), "rb") as f:
+                b = f.read()
+            with open(os.path.join(dst, fn), "wb") as f:
+                f.write(b)
 
 
 def copy_l10n(out_dir):
