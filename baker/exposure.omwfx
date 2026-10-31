@@ -337,6 +337,45 @@ fragment main(rt1=igiAdapt, rt2=igiWhite) {
             float sat = smoothstep(0.97, 1.0, max(max(c.r, c.g), c.b));
             lin *= 1.0 + 63.0 * near * sat * clamp(omw.sunVis, 0.0, 1.0);
         }
+        // Veiling glare of the sun.  An eye (or a lens) looking near a bright
+        // source sees a veil of light over everything: L = 10 E / theta^2
+        // (Stiles-Holladay, CIE disability glare; L in cd/m2, E in lux at the
+        // eye, theta in degrees, valid ~1..30 deg).  A white surface lit by the
+        // same sun has L = E / pi, so relative to it the veil is
+        // 10 pi / theta^2: 0.31 at 10 deg, 0.035 at 30 deg.
+        // It is added here, after all lighting and shadows, so nothing is drawn
+        // over it, and it is scaled by how much of the sun is visible (depth
+        // samples within 1 deg of the sun).  It replaces the engine's sun flash,
+        // which was drawn into the scene before the post shaders and so got
+        // their shadows on top of it (the mod ships an empty flash texture).
+        if (!omw.isInterior && omw.sunPos.z > 0.0)
+        {
+            vec3 sd = normalize(omw.sunPos.xyz);
+            vec4 sc = omw.projectionMatrix * (omw.viewMatrix * vec4(omw.eyePos.xyz + sd * 10000.0, 1.0));
+            float vis = 1.0;   // sun outside the view: its occlusion is unknown, the veil there is weak
+            if (sc.w > 0.0)
+            {
+                vec2 su = sc.xy / sc.w * 0.5 + 0.5;
+                vec2 r = 0.5 * vec2(omw.projectionMatrix[0][0], omw.projectionMatrix[1][1]) * 0.017455;   // tan(1 deg)
+                vis = 0.0;
+                for (int k = 0; k < 12; ++k)
+                {
+                    float a = float(k) * 2.39996323;
+                    vec2 uv = su + r * sqrt((float(k) + 0.5) / 12.0) * vec2(cos(a), sin(a));
+                    bool inView = all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)));
+                    vis += (!inView || omw_GetDepth(uv) >= 0.999999) ? 1.0 : 0.0;
+                }
+                vis /= 12.0;
+            }
+            if (vis > 0.0)
+            {
+                vec3 dir = normalize(omw_GetWorldPosFromUV(omw_TexCoord) - omw.eyePos.xyz);
+                float th = max(degrees(acos(clamp(dot(dir, sd), -1.0, 1.0))), 1.0);
+                float day = smoothstep(0.0, 0.05, sd.z);
+                vec3 sunLin = pow(max(omw.sunColor.rgb, vec3(0.0)), vec3(2.2)) * exp2(ev);
+                lin += sunLin * (31.4159 / (th * th)) * vis * day * clamp(omw.sunVis, 0.0, 1.0);
+            }
+        }
         float Y = max(dot(lin, vec3(0.2126, 0.7152, 0.0722)), 1e-6);
         // white point after the exposure, the same everywhere: the exposure
         // already brings the scene to the screen's range; tying it to the
@@ -368,7 +407,7 @@ fragment main(rt1=igiAdapt, rt2=igiWhite) {
 technique {
     description = "InteriorGI eye adaptation: exposure from the average brightness of the view, then a global tone curve that keeps the order of brightness, in linear light.";
     author = "InteriorGI";
-    version = "0.13";
+    version = "0.14";
     passes = lum, adapt, col, white, main;
     dynamic = true;
 }
