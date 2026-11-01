@@ -45,10 +45,52 @@ GROUPS = {   # file name prefix -> (group, weight)
     # pair (candle-lit, all orange) turned every interior orange.  A condition
     # needs several pairs of different scenes.
     # "6exposureextnight": ("night", 1.0),
-    # "3exposureint": ("interior", 1.0),
+    "3exposureint": ("interior", 1.0),   # tone + white balance only (TONE_ONLY)
     # "4indirectlightprobes": the reference relights the scene, not used
 }
 CONDITIONS = ("day", "evening", "night", "interior")
+# Conditions fitted as a tone curve plus one white balance instead of a full
+# colour transfer: with a single reference scene the full transfer forces
+# that scene's palette on every scene (the candle-lit room made every
+# interior orange).  A tone curve (brightness and contrast, matched on the
+# luminance distribution) and one gain per channel change brightness,
+# legibility and the overall tint, not the colours of things.
+TONE_ONLY = {"interior"}
+LUMW = np.array([0.2126, 0.7152, 0.0722])
+
+
+def fit_tone(pairs, bins=1024):
+    """Tone curve on linear luminance (quantile matching) and per-channel
+    gains (mean colour of the mid tones, at equal luminance)."""
+    ys, yr, gs = [], [], []
+    for s, r, w in pairs:
+        a = load(s) ** 2.2
+        b = load(r) ** 2.2
+        la, lb = a @ LUMW, b @ LUMW
+        ys.append(la); yr.append(lb)
+        ma = (la > np.quantile(la, 0.3)) & (la < np.quantile(la, 0.9))
+        mb = (lb > np.quantile(lb, 0.3)) & (lb < np.quantile(lb, 0.9))
+        ca = a[ma].mean(0) / max(la[ma].mean(), 1e-6)
+        cb = b[mb].mean(0) / max(lb[mb].mean(), 1e-6)
+        gs.append(cb / ca)
+    ya, yb = np.concatenate(ys), np.concatenate(yr)
+    q = np.linspace(0.0, 1.0, bins)
+    xa = np.log2(np.maximum(np.quantile(ya, q), 1e-6))
+    xb = np.log2(np.maximum(np.quantile(yb, q), 1e-6))
+    g = np.mean(gs, 0)
+    g = g / (g @ LUMW)          # gains keep the luminance
+    I = lattice()
+    lin = I ** 2.2
+    Y = np.maximum(lin @ LUMW, 1e-6)
+    Yn = 2.0 ** np.interp(np.log2(Y), xa, xb)
+    out = lin * g[None, :] * (Yn / Y)[:, None]
+    # what exceeds 1 loses saturation towards white instead of shifting hue
+    m = out.max(1)
+    over = m > 1.0
+    out[over] = Yn[over, None] + (out[over] - Yn[over, None]) * ((1.0 - Yn[over]) / np.maximum(m[over] - Yn[over], 1e-6))[:, None]
+    out = np.clip(out, 0.0, 1.0) ** (1.0 / 2.2)
+    out[Y <= 1e-6] = 0.0
+    return out.reshape(N, N, N, 3), (xa, xb, g)
 
 
 def load(path, w=640):
@@ -171,7 +213,10 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     pairs = find_pairs(args.refs)
     for cond in CONDITIONS:
-        if pairs[cond]:
+        if pairs[cond] and cond in TONE_ONLY:
+            lut, (xa, xb, g) = fit_tone(pairs[cond])
+            print(cond, "tone only, gains", np.round(g, 3))
+        elif pairs[cond]:
             lut, _ = fit(pairs[cond])
         else:
             lut = lattice().reshape(N, N, N, 3)   # no valid reference: no change

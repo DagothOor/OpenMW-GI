@@ -43,8 +43,6 @@ I.Settings.registerGroup {
     name = 'groupName',
     permanentStorage = true,
     settings = {
-        { key = 'ambient', renderer = 'number', default = 0.5, name = 'ambientName',
-          description = 'ambientDescription', argument = { min = 0.0, max = 2.0 } },
         { key = 'contactLamps', renderer = 'number', default = 32, name = 'contactLampsName',
           description = 'contactLampsDescription', argument = { min = 0, max = 256, integer = true } },
         { key = 'contactSun', renderer = 'number', default = 64, name = 'contactSunName',
@@ -174,7 +172,6 @@ local function applySettings()
         pcall(current.setFloat, current, 'uContactLamps', settings:get('contactLamps') or 32)
         pcall(current.setFloat, current, 'uDebug', settings:get('debugView') or 0)
     else
-        pcall(current.setFloat, current, 'uAmbient', settings:get('ambient') or 0.5)
         pcall(current.setFloat, current, 'uContactLength', settings:get('contactLamps') or 32)
         pcall(current.setFloat, current, 'uContactThickness', 12)
         pcall(current.setFloat, current, 'uDebug', settings:get('debugView') or 0)

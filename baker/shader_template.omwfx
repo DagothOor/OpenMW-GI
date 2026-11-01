@@ -9,15 +9,6 @@ uniform_float uExposure {
     description = "Exposure in EV, applied in linear light.";
 }
 
-uniform_float uAmbient {
-    default = 0.5;
-    min = 0.0;
-    max = 2.0;
-    step = 0.05;
-    static = false;
-    description = "The cell's ambient light (the designer's fill light, light without a source), added unoccluded: 1 = as in the original game (flat), 0 = only lamps and their bounces (physical). Set in the game: Options, Scripts, InteriorGI.";
-}
-
 uniform_float uContactLength {
     default = 32.0;
     min = 0.0;
@@ -42,7 +33,7 @@ uniform_float uDebug {
     max = 10.0;
     step = 1.0;
     static = false;
-    description = "Diagnostic view, not for playing. 10 = indirect light only (baked bounce with its occlusion, plus the cell's ambient), on white surfaces, through the eye adaptation. 9 = the engine's lighting alone (no baked light), to compare. 0 = normal. 1 = baked lamp light with shadows (dMap). 2 = visibility of lamp 0 (white lit, black shadowed). 3 = brightness baked into lamp 0. 4 = final factor E/lEng (grey = unchanged, white = +2 EV, black = -2 EV). 5 = baked bounced light. 6 = depth of lamp 0's shadow map along this direction (black = nothing hit within 500 units). 7 = baked shadow ratio from the probes. 8 = red = light not marked baked, green = its brightness.";
+    description = "Diagnostic view, not for playing. 10 = indirect light only (baked bounce with its occlusion), on white surfaces, through the eye adaptation. 9 = the engine's lighting alone (no baked light), to compare. 0 = normal. 1 = baked lamp light with shadows (dMap). 2 = visibility of lamp 0 (white lit, black shadowed). 3 = brightness baked into lamp 0. 4 = final factor E/lEng (grey = unchanged, white = +2 EV, black = -2 EV). 5 = baked bounced light. 6 = depth of lamp 0's shadow map along this direction (black = nothing hit within 500 units). 7 = baked shadow ratio from the probes. 8 = red = light not marked baked, green = its brightness.";
 }
 
 uniform_float uStrength {
@@ -617,21 +608,21 @@ fragment main(rt1=@RT@, rt2=@CMRT@) {
         }
         lEng = max(lEng, vec3(1e-4));
 
-        // The cell's ambient colour is the light the level designer meant to be
-        // there besides the lamps (light from outside, from sources not
-        // placed as lights).  Without it rooms lit only by ambient would be
-        // black.  It is kept as the engine has it, unoccluded.
-        vec3 Amb = pow(max(omw.ambientColor.rgb, vec3(0.0)), vec3(2.2)) * uAmbient;
-        vec3 E = (dMap + dPhys + eInd + Amb) * exp2(uExposure);
+        // The cell's ambient colour (the designer's flat fill light without a
+        // source) is not added: it lit every corner evenly and made the baked
+        // lighting look like the original game.  The engine still draws it,
+        // it is only in L_eng, so dividing by L_eng removes it.  Rooms lit
+        // only by it are dark; the eye adaptation and the interior colour
+        // grade set brightness and legibility.
+        vec3 E = (dMap + dPhys + eInd) * exp2(uExposure);
         // At most 4 EV of brightening: the frame is 8 bit, a dark pixel
         // brightened more turns into steps and noise.
         vec3 factor = pow(clamp(E / lEng, 0.0, 16.0), vec3(1.0 / 2.2));
         factor = mix(vec3(1.0), factor, uStrength);
         if (uDebug > 9.5)
-        {   // 10: indirect light only (bounce with its occlusion + the cell's
-            // ambient), as lighting on white surfaces, in linear light; the eye
+        {   // 10: indirect light only (bounce with its occlusion), as lighting on white surfaces, in linear light; the eye
             // adaptation then sets its brightness like for a normal frame
-            vec3 ind = (eInd + Amb) * exp2(uExposure);
+            vec3 ind = eInd * exp2(uExposure);
             omw_FragColor.rgb = pow(max(ind, vec3(0.0)), vec3(1.0 / 2.2)) * IGI_HEADROOM;
             return;
         }
