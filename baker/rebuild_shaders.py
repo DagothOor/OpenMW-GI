@@ -74,7 +74,7 @@ def rebuild_interior(s):
         missing.append("samplers")
     if missing:
         return None, missing
-    t = writer.SHADER_TEMPLATE.replace("@FLICKPASS@", writer.FLICKER_PASS)
+    t = writer.expand_ext(writer.SHADER_TEMPLATE, v["RT"] + "_cm").replace("@FLICKPASS@", writer.FLICKER_PASS)
     t = t.replace("@SAMPLERS@", "\n".join(x.rstrip("\n") + "\n" for x in smp))
     t = t.replace("@CELL@", v["CELL"])
     for k in ("ORIGIN", "SPACING", "DIMS", "BDIMS", "ADIMS", "BRICK", "NLAMP", "LAMP_POS", "LAMP_COL",
@@ -84,7 +84,7 @@ def rebuild_interior(s):
     return t, []
 
 
-def rebuild_exterior(s):
+def rebuild_exterior(s, name):
     v = dict(
         REGION=grab(s, r'description = "Baked exterior lighting \(sky visibility and bounces\): (.*)";'),
         ORIGIN=grab(s, r"const vec3 GRID_ORIGIN = (.*?);"),
@@ -115,7 +115,7 @@ def rebuild_exterior(s):
     fetch = "\n".join(f"        if (k == {k}) return omw_Texture3D(igiTex{4 + k}, t);" for k in range(K))
     dfetch = "\n".join(f"        if (k == {k}) return omw_Texture3D(igiTex{4 + K + k // 4}, t).{comps[k % 4]};"
                        for k in range(K))
-    t = writer.EXT_TEMPLATE
+    t = writer.expand_ext(writer.EXT_TEMPLATE, f"RT_{name}_cm")
     t = t.replace("@SAMPLERS@", "\n".join(x.rstrip("\n") + "\n" for x in smp))
     t = t.replace("@SUNFETCH@", fetch).replace("@DSUNFETCH@", dfetch)
     t = t.replace("@POFFTEX@", f"igiTex{4 + K + ND}")
@@ -146,7 +146,7 @@ def main():
         if "Baked physical interior lighting:" in s or "LAMP_POS" in s:
             t, missing = rebuild_interior(s)
         elif name.startswith("igi_ext_"):
-            t, missing = rebuild_exterior(s)
+            t, missing = rebuild_exterior(s, name)
         else:
             continue
         if t is None:

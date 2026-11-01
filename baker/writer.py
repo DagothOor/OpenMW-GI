@@ -247,7 +247,7 @@ def write_cell(out_dir, cell_name, res, lights=(), light_int=None):
         f"    wrap_s = clamp_to_edge;\n    wrap_t = clamp_to_edge;\n}}\n")
     o = res["origin"]
     vec = lambda a: f"vec3({float(a[0]):.4f}, {float(a[1]):.4f}, {float(a[2]):.4f})"  # noqa: E731
-    text = SHADER_TEMPLATE.replace("@FLICKPASS@", FLICKER_PASS)
+    text = expand_ext(SHADER_TEMPLATE, "RT_" + name + "_cm").replace("@FLICKPASS@", FLICKER_PASS)
     text = text.replace("@SAMPLERS@", "\n".join(samplers))
     text = text.replace("@CELL@", cell_name.replace('"', "'"))
     text = text.replace("@ORIGIN@", vec(o))
@@ -579,7 +579,7 @@ def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, na
     dfetch = "\n".join(f"        if (k == {k}) return omw_Texture3D(igiTex{4 + K + k // 4}, t).{comps[k % 4]};" for k in range(K))
     o = res["origin"]
     vec = lambda a: f"vec3({float(a[0]):.4f}, {float(a[1]):.4f}, {float(a[2]):.4f})"  # noqa: E731
-    text = EXT_TEMPLATE.replace("@SAMPLERS@", "\n".join(samplers))
+    text = expand_ext(EXT_TEMPLATE, f"RT_{name}_cm").replace("@SAMPLERS@", "\n".join(samplers))
     text = text.replace("@SUNFETCH@", fetch)
     text = text.replace("@DSUNFETCH@", dfetch)
     text = text.replace("@POFFTEX@", f"igiTex{poff_tex}")
@@ -603,6 +603,17 @@ def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, na
     lo = res["origin"]
     hi = res["origin"] + (np.array(res["dims"]) - 1) * res["spacing"]
     return name, (float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1]))
+
+
+def expand_ext(template, rt_name):
+    """Exterior template -> text with the mask pass filled in: the code
+    between @@COMMON_BEGIN and @@COMMON_END of the main pass (constants and
+    functions) is copied into the mask pass (@COMMON@; OMWFX compiles every
+    pass on its own), @CMRT@ = the mask's render target, unique per shader."""
+    a = template.index("    // @@COMMON_BEGIN")
+    b = template.index("    // @@COMMON_END")
+    common = template[template.index("\n", a) + 1:b]
+    return template.replace("@COMMON@", common).replace("@CMRT@", rt_name)
 
 
 def sun_colour_groups(K):
