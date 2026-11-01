@@ -88,12 +88,12 @@ uniform_float uKey {
 }
 
 uniform_float uKeyInterior {
-    default = 0.025;
+    default = 0.1;
     min = 0.002;
     max = 0.5;
     step = 0.001;
     static = true;
-    description = "Interiors: same. 0.025 = median of vanilla Skyrim interiors lit by candles and lanterns, without fireplaces or daylight (UESP, 15 screenshots).";
+    description = "Interiors: same. 0.1 = 0.025 (median of vanilla Skyrim interiors lit by candles and lanterns, UESP, 15 screenshots) raised by the measured difference to the interior reference picture: +2.0 EV, the same from the 10th to the 99th percentile (fit_lut.py), i.e. pure brightness, same contrast.";
 }
 
 uniform_float uAmountInteriorBright {
@@ -483,7 +483,7 @@ fragment main(rt1=igiAdapt, rt2=igiWhite) {
 technique {
     description = "InteriorGI eye adaptation: exposure from the average brightness of the view, then a global tone curve that keeps the order of brightness, in linear light.";
     author = "InteriorGI";
-    version = "0.14";
+    version = "0.15";
     passes = lum, adapt, col, white, main;
     dynamic = true;
 }

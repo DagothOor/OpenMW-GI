@@ -49,19 +49,24 @@ GROUPS = {   # file name prefix -> (group, weight)
     # "4indirectlightprobes": the reference relights the scene, not used
 }
 CONDITIONS = ("day", "evening", "night", "interior")
-# Conditions fitted as a tone curve plus one white balance instead of a full
-# colour transfer: with a single reference scene the full transfer forces
+# Conditions fitted as one white balance only, no tone curve and no full
+# colour transfer.  With a single reference scene the full transfer forces
 # that scene's palette on every scene (the candle-lit room made every
-# interior orange).  A tone curve (brightness and contrast, matched on the
-# luminance distribution) and one gain per channel change brightness,
-# legibility and the overall tint, not the colours of things.
+# interior orange).  The tone curve matched on the luminance distribution
+# (01.11) came out as a flat S: the interior pair differs by one constant
+# brightness step (+2.0 EV from the 10th to the 99th percentile, log mean
+# +1.98 EV, contrast the same), but our frame ends at 0.3 linear, so every
+# brighter input was mapped onto the reference's top: the mid tones and
+# highlights were squeezed and the shadows lifted twice as much - lamp
+# shadows disappeared.  A constant step is exposure, not a grade: it goes to
+# the eye adaptation's key (exposure.omwfx uKeyInterior), printed below.
 TONE_ONLY = {"interior"}
 LUMW = np.array([0.2126, 0.7152, 0.0722])
 
 
 def fit_tone(pairs, bins=1024):
-    """Tone curve on linear luminance (quantile matching) and per-channel
-    gains (mean colour of the mid tones, at equal luminance)."""
+    """Per-channel gains (mean colour of the mid tones, at equal luminance);
+    the brightness difference is measured and printed (exposure, not LUT)."""
     ys, yr, gs = [], [], []
     for s, r, w in pairs:
         a = load(s) ** 2.2
@@ -79,11 +84,17 @@ def fit_tone(pairs, bins=1024):
     xb = np.log2(np.maximum(np.quantile(yb, q), 1e-6))
     g = np.mean(gs, 0)
     g = g / (g @ LUMW)          # gains keep the luminance
+    # brightness difference of the pair, per percentile (10..99): constant =
+    # pure exposure; it is reported, not built into the LUT
+    qq = np.linspace(0.1, 0.99, 90)
+    ev = np.log2(np.maximum(np.quantile(yb, qq), 1e-6) / np.maximum(np.quantile(ya, qq), 1e-6))
+    print(f"  brightness ref/ours: {np.median(ev):+.2f} EV (percentiles 10..99: {ev.min():+.2f} .. {ev.max():+.2f})"
+          f" -> exposure key x{2.0 ** np.median(ev):.2f}")
     I = lattice()
     lin = I ** 2.2
     Y = np.maximum(lin @ LUMW, 1e-6)
-    Yn = 2.0 ** np.interp(np.log2(Y), xa, xb)
-    out = lin * g[None, :] * (Yn / Y)[:, None]
+    Yn = Y   # no tone curve (see TONE_ONLY)
+    out = lin * g[None, :]
     # what exceeds 1 loses saturation towards white instead of shifting hue
     m = out.max(1)
     over = m > 1.0
@@ -215,7 +226,7 @@ def main():
     for cond in CONDITIONS:
         if pairs[cond] and cond in TONE_ONLY:
             lut, (xa, xb, g) = fit_tone(pairs[cond])
-            print(cond, "tone only, gains", np.round(g, 3))
+            print(cond, "white balance only, gains", np.round(g, 3))
         elif pairs[cond]:
             lut, _ = fit(pairs[cond])
         else:
