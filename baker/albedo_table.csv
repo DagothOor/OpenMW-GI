@@ -1,0 +1,223 @@
+# Отражающая способность (альбедо) материалов для запекания InteriorGI.
+# Формат: texture;material;albedo;note.  texture = имя файла без папки и расширения,
+# допустимы * и ?; первая подходящая строка выигрывает.  albedo = средняя отражающая
+# способность материала в видимом свете (0..1); множитель для текстуры считается при
+# запекании из её собственной средней яркости, рисунок текстуры сохраняется.
+# Классы материалов и источники:
+#   basalt         0.10  тёмная вулканическая порода, лава, базальт  [Essack et al. 2020 (arXiv:2008.02789): поверхность застывшей лавы <= 0.1]
+#   dark_stone     0.15  тёмный камень, кладка, руины  [оценка: между базальтом 0.10 и гранитом 0.20-0.25]
+#   ash            0.15  пепельная почва  [оценка: между базальтом 0.10 и сухой почвой 0.22-0.34]
+#   rock_mossy     0.15  камень с мхом  [оценка: камень 0.20-0.25 и лес/мох 0.07-0.14 (Engineering ToolBox)]
+#   rock_grey      0.22  серый камень, гранит  [Engineering ToolBox: гранит 0.20-0.25]
+#   sandstone      0.30  песчаник, светлый камень Велоти/Вивека  [Engineering ToolBox: песчаник 0.20-0.40]
+#   paving_light   0.30  светло-серая мостовая  [между гранитом 0.20-0.25 и известняком 0.35-0.55 (Engineering ToolBox)]
+#   marble         0.79  белый мрамор  [physicallybased.info: Marble]
+#   bone           0.78  кость  [physicallybased.info: Bone]
+#   soil_wet       0.10  грязь, мокрая тёмная почва  [Engineering ToolBox: тёмная мокрая почва 0.07-0.14]
+#   soil           0.17  голая почва  [Wikipedia, Albedo: голая почва 0.17]
+#   soil_dry       0.25  сухая почва, грунтовая дорога  [Engineering ToolBox: сухая почва 0.22-0.34]
+#   sand_wet       0.25  мокрый/тёмный песок  [Engineering ToolBox: мокрый песок 0.22-0.28]
+#   sand_dry       0.40  сухой песок  [Engineering ToolBox: сухой песок 0.38-0.42]
+#   grass          0.25  трава  [Decrolux: трава 0.25]
+#   grass_dry      0.20  сухая трава, кустарник  [Engineering ToolBox: посевы 0.15-0.24]
+#   forest_floor   0.10  лесная подстилка, мох, тина  [Engineering ToolBox: лес 0.07-0.14]
+#   leaves         0.15  листва  [Wikipedia, Albedo: лиственный лес 0.15-0.18]
+#   bark           0.20  кора  [Decrolux: тёмное дерево 0.20]
+#   wood_light     0.35  светлое дерево  [Decrolux: светлое дерево 0.35]
+#   wood_medium    0.25  дерево средней тёмности, выветренное дерево  [Decrolux: дерево средней тёмности 0.25]
+#   wood_dark      0.20  тёмное дерево  [Decrolux: тёмное дерево 0.20]
+#   plaster_light  0.42  светлая штукатурка  [Engineering ToolBox: светлая штукатурка 0.40-0.45]
+#   plaster_dark   0.20  тёмная штукатурка  [Engineering ToolBox: тёмная штукатурка 0.15-0.25]
+#   adobe          0.28  саман, глиняная штукатурка  [Engineering ToolBox: сухая почва 0.22-0.34 (глиняная штукатурка)]
+#   fabric_dark    0.10  тёмная ткань, ковёр  [Decrolux: тёмный ковёр 0.10]
+# Источники: Engineering ToolBox, Materials - Light Reflecting Factors;
+#   Decrolux, Approximate reflectance values of typical building finishes;
+#   physicallybased.info; Wikipedia, Albedo; Essack et al. 2020, arXiv:2008.02789.
+# Классы назначены по имени и по виду ванильных текстур (Morrowind.bsa); у
+# строк Кальдеры (wg_cobblestones, wg_mainroad, wg_road) светло-серая мостовая
+# по наблюдению в игре.  Не включены: светящиеся текстуры (лава, призрачная стена,
+# кристаллы), металл (двемерский, даэдрический), органика Телванни, грибы, водоросли.
+texture;material;albedo;note
+tx_land_darkstone02;dark_stone;0.15;
+tx_rm_rock_01;basalt;0.10;
+tx_rock_wg_01;rock_grey;0.22;
+tx_sand_02;sand_wet;0.25;
+tx_ma_lava05a;basalt;0.10;
+tx_bc_mud;soil_wet;0.10;
+tx_rm_grayrock_01;basalt;0.10;
+tx_bc_leaves_02;leaves;0.15;
+tx_ai_mudflats_01;sand_wet;0.25;
+tx_bc_rock_03;rock_mossy;0.15;
+tx_ac_rock_01;rock_grey;0.22;
+tx_rock_grey_01;rock_grey;0.22;
+tx_scrubplain_01;grass_dry;0.20;
+tx_ma_rock04;basalt;0.10;
+tx_ashlands_08;ash;0.15;
+tx_land_darkstone01;rock_mossy;0.15;
+tx_gl_rock_03;sandstone;0.30;
+tx_ashtree_bark_01;bark;0.20;
+tx_ma_lava03;basalt;0.10;
+_land_default;soil_dry;0.25;
+tx_leaves_01;leaves;0.15;
+tx_ma_crackedearth;ash;0.15;
+tx_ashland_rock_03;basalt;0.10;
+tx_bc_bark_02;bark;0.20;
+tx_grass_01;grass;0.25;
+tx_ashland_rockbase_01;basalt;0.10;
+tx_ashlands_04;ash;0.15;
+tx_bc_scum;forest_floor;0.10;
+tx_wg_rockydirt_01;soil_dry;0.25;
+tx_land_darkgravel;basalt;0.10;
+tx_daed_wall_03;dark_stone;0.15;
+tx_v_base_08;sandstone;0.30;
+tx_bark_01;bark;0.20;
+tx_land_darkstone_grass;rock_mossy;0.15;
+tx_ma_lavaflow;basalt;0.10;
+tx_ashlands_07;ash;0.15;
+tx_bc_moss;forest_floor;0.10;
+tx_coastal_rock_01;rock_grey;0.22;
+tx_daed_wall_01;dark_stone;0.15;
+tx_bark_04;bark;0.20;
+tx_rockyscrub_01;grass_dry;0.20;
+tx_ma_rock04a;basalt;0.10;
+tx_gl_grass_07;grass_dry;0.20;
+tx_gl_dirt_grass_01;grass_dry;0.20;
+tx_gl_rock_02;sandstone;0.30;
+tx_gl_grass_01;grass_dry;0.20;
+tx_leaves_02;leaves;0.15;
+tx_ma_sulphur_rock07a;rock_grey;0.22;
+tx_ma_lavarock;basalt;0.10;
+tx_leaves_07;leaves;0.15;
+tx_bark_05;bark;0.20;
+tx_ma_sulphur_rock02;dark_stone;0.15;
+tx_bc_muck_01;soil_wet;0.10;
+tx_leaves_04;leaves;0.15;
+tx_ma_lava06a;basalt;0.10;
+tx_ashlands_06;ash;0.15;
+tx_ai_grass_dirt_01;grass;0.25;
+tx_wg_dirtscrub_01;grass_dry;0.20;
+tx_bc_bark_01;bark;0.20;
+tx_ma_lava05;basalt;0.10;
+tx_bark_06;bark;0.20;
+tx_kreshweed_03;leaves;0.15;
+tx_v_floor_01;dark_stone;0.15;
+tx_v_base_10;dark_stone;0.15;
+tx_wg_dirtroad_01;soil_dry;0.25;
+tx_ex_stronghold_ground00;dark_stone;0.15;
+tx_bark_02;bark;0.20;
+tx_gl_rock_01;sandstone;0.30;
+tx_ai_grass_01;grass;0.25;
+tx_ac_dirtroad_01;soil_dry;0.25;
+tx_v_strip_01;dark_stone;0.15;
+tx_wall_adobe_brown_02;adobe;0.28;
+tx_natural_cavern_wall20;rock_grey;0.22;
+tx_cavern_lavawall00;rock_grey;0.22;
+tx_natural_cavern_wall10;dark_stone;0.15;
+tx_natural_cavern_wall00;rock_grey;0.22;
+tx_rock_cave_mo_01;rock_mossy;0.15;
+tx_rock_cave_l_01;rock_grey;0.22;
+tx_rock_cave_p_01;dark_stone;0.15;
+tx_rock_cave_mu_01;rock_grey;0.22;
+tx_sewer_wall01;sandstone;0.30;
+tx_redoran_hut_00;adobe;0.28;
+tx_wood_wethered;wood_medium;0.25;
+tx_dae_floor_01;dark_stone;0.15;
+tx_wood_docks_01;wood_medium;0.25;
+tx_wood_weathered10;wood_medium;0.25;
+tx_sewer_wall00;sandstone;0.30;
+tx_daed_edge_01;dark_stone;0.15;
+tx_sewer_wall02;sandstone;0.30;
+tx_hlaalu_wall2_01;plaster_dark;0.20;
+tx_ex_stronghold_wall01;dark_stone;0.15;
+tx_wood_hull01;wood_dark;0.20;
+tx_hlaalu_ceiling;plaster_dark;0.20;
+tx_sewer_waterwell00;soil_dry;0.25;
+tx_redoran_border_01;adobe;0.28;
+tx_wood_brown_posts_02;wood_dark;0.20;
+tx_redoran_border_02;adobe;0.28;
+tx_border_adobe_brown_01;adobe;0.28;
+tx_block_adobe_redbrown_01;adobe;0.28;
+tx_border_adobe_darkbrown_01;plaster_dark;0.20;
+tx_sewer_trim00;sandstone;0.30;
+tx_stone_hlaalu_floor;dark_stone;0.15;
+tx_wall_adobe_brown_01;adobe;0.28;
+tx_strong_tile01;dark_stone;0.15;
+tx_ex_stronghold_wall11;dark_stone;0.15;
+tx_wood_oldwood;wood_dark;0.20;
+tx_imp_wall_01;rock_grey;0.22;
+tx_daed_wall_02;dark_stone;0.15;
+tx_v_b_base_01;sandstone;0.30;
+tx_imp_floor_01;rock_grey;0.22;
+tx_cavern_bone00;bone;0.78;
+tx_imp_ceiling_01;rock_grey;0.22;
+tx_ex_stronghold_wall04;dark_stone;0.15;
+tx_wood_swirlwood;wood_dark;0.20;
+tx_hullint;wood_dark;0.20;
+tx_redoran_marble_white;marble;0.79;
+tx_wood_cherryplanks;wood_medium;0.25;
+tx_redoran_floor_01;dark_stone;0.15;
+tx_rug_edge_01;fabric_dark;0.10;
+tx_wood_siding;wood_medium;0.25;
+tx_ex_stronghold_wall12;dark_stone;0.15;
+tx_v_base_02;dark_stone;0.15;
+tx_imp_wall_02;rock_grey;0.22;
+tx_v_strip_04;dark_stone;0.15;
+tx_redoran_tile_01;adobe;0.28;
+tx_ac_dirt_01;soil_dry;0.25;
+tx_ac_dirt_grass_01;grass_dry;0.20;
+tx_ac_dirt_grass_02;grass_dry;0.20;
+tx_ac_scrubplain_01;grass_dry;0.20;
+tx_ac_scrubplain_02;grass_dry;0.20;
+tx_ai_clover_02;grass;0.25;
+tx_ai_dirt_01;soil_dry;0.25;
+tx_ai_dirtroad_01;soil_dry;0.25;
+tx_ai_mainroad_01;rock_grey;0.22;
+tx_ai_tilled_dirt_01;soil;0.17;
+tx_ashlands_road_01;dark_stone;0.15;
+tx_bc_bank;soil_wet;0.10;
+tx_bc_dirt;soil;0.17;
+tx_bc_grass;grass;0.25;
+tx_bc_mainroad_01;rock_mossy;0.15;
+tx_bc_muck;soil_wet;0.10;
+tx_bc_rock_01;rock_mossy;0.15;
+tx_bc_rock_02;rock_mossy;0.15;
+tx_bc_rock_04;rock_mossy;0.15;
+tx_bc_rockyscrub;grass_dry;0.20;
+tx_bc_scrub;grass_dry;0.20;
+tx_bc_undergrowth;forest_floor;0.10;
+tx_cobblestone_01;paving_light;0.30;
+tx_daed_road;dark_stone;0.15;
+tx_daed_road_02;dark_stone;0.15;
+tx_dirtroad_01;soil_dry;0.25;
+tx_gl_dirt_01;soil_dry;0.25;
+tx_gl_dirt_02;soil_dry;0.25;
+tx_gl_dirt_grass_02;grass_dry;0.20;
+tx_gl_dirtroad_01;soil_dry;0.25;
+tx_gl_grass_02;grass;0.25;
+tx_gl_grass_10;grass_dry;0.20;
+tx_gl_grass_12;grass_dry;0.20;
+tx_grass_rocky_01;grass_dry;0.20;
+tx_land_roundstone;rock_grey;0.22;
+tx_ma_lava;basalt;0.10;
+tx_ma_lava02;basalt;0.10;
+tx_ma_lava04;basalt;0.10;
+tx_ma_lava06;basalt;0.10;
+tx_ma_lavacrust;basalt;0.10;
+tx_ma_lavaridge;basalt;0.10;
+tx_ma_sandstone02;sandstone;0.30;
+tx_ma_sulphur_rock01;dark_stone;0.15;
+tx_ma_sulphur_rock03;rock_grey;0.22;
+tx_ma_sulphur_rock05;dark_stone;0.15;
+tx_ma_sulphur_rock06;dark_stone;0.15;
+tx_ma_sulphur_rock07;dark_stone;0.15;
+tx_ma_sulphur_rock08;rock_grey;0.22;
+tx_ma_sulphur_rock09;rock_grey;0.22;
+tx_rm_redrock_01;basalt;0.10;
+tx_rm_rock_02;basalt;0.10;
+tx_rm_rock_basalt;basalt;0.10;
+tx_rm_whiterock_01;rock_grey;0.22;
+tx_rocky_mt;rock_grey;0.22;
+tx_sand_01;sand_dry;0.40;
+tx_wg_cobblestones_01;paving_light;0.30;
+tx_wg_mainroad_01;paving_light;0.30;
+tx_wg_road_01;paving_light;0.30;

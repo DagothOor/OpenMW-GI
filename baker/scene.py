@@ -70,15 +70,62 @@ def srgb_to_linear(c):
 # --------------------------------------------------------------------------
 # texture cache: every texture becomes a TEX_RES^2 RGBA float block (sRGB)
 # --------------------------------------------------------------------------
+# Material maps for the diffuse reflectance of the bake, read the way the
+# InteriorGI core shaders read them (lighting_pbr.glsl, specMapToPBR):
+#   "off"   - none
+#   "orm"   - <name>_orm: R occlusion, G roughness, B metalness.  Metal has no
+#             diffuse reflection: albedo * (1 - metal).
+#   "gloss" - <name>_spec in the OpenMW format: RGB = specular reflectance F0,
+#             alpha = glossiness.  The light reflected as highlight is not
+#             reflected diffusely: albedo * (1 - F), F = F0 + (1 - F0) / 21
+#             (Schlick's Fresnel averaged over the hemisphere).
+# The occlusion channel is not used: the bake computes the occlusion itself.
+MATERIAL_MODE = "off"
+MATERIAL_SUFFIX = {"orm": "_orm", "gloss": "_spec"}
+
+
+def material_factor(img, mode):
+    """Per texel factor on the LINEAR diffuse albedo from a material map
+    (RGBA 0..1, already TEX_RES^2)."""
+    if mode == "orm":
+        return 1.0 - np.clip(img[..., 2], 0.0, 1.0)
+    if mode == "gloss":
+        f0 = np.clip(img[..., :3].mean(-1), 0.0, 1.0)
+        return 1.0 - (f0 + (1.0 - f0) / 21.0)
+    return np.ones(img.shape[:2], np.float32)
+
+
 class TextureAtlas:
     def __init__(self, vfs):
         self.vfs = vfs
         self.index = {}
         self.blocks = []
+        self.means = [1.0]           # mean linear luminance per slot, before material maps
         self.missing = set()
         self.true_albedo = set()     # slots loaded from --albedo-dir
+        self.with_material = 0       # slots that got a material map
         # slot 0 is plain white (used when a shape has no texture)
         self.blocks.append(np.ones((TEX_RES, TEX_RES, 4), np.float32))
+
+    def _material(self, name, block):
+        mode = MATERIAL_MODE
+        if mode not in MATERIAL_SUFFIX:
+            return block
+        base, _ext = os.path.splitext(name)
+        path = self.vfs.texture(base + MATERIAL_SUFFIX[mode] + ".dds")
+        if path is None or path.startswith("albedo:"):
+            return block
+        try:
+            img = Image.open(io.BytesIO(self.vfs.read(path))).convert("RGBA")
+            img = np.asarray(img.resize((TEX_RES, TEX_RES), Image.BOX), np.float32) / 255.0
+        except Exception as e:  # noqa: BLE001
+            print(f"  material map {path}: {e}")
+            return block
+        k = material_factor(img, mode)
+        block = block.copy()
+        block[..., :3] *= (k ** (1.0 / 2.2))[..., None]   # block is sRGB, k acts on linear
+        self.with_material += 1
+        return block
 
     def get(self, name):
         if not name:
@@ -97,7 +144,12 @@ class TextureAtlas:
                 # box filter keeps the mean colour of the texture
                 img = img.resize((TEX_RES, TEX_RES), Image.BOX)
                 block = np.asarray(img, np.float32) / 255.0
+                import prep
+                mean = prep.texture_mean(block)
+                if not path.startswith("albedo:"):
+                    block = self._material(name, block)
                 self.blocks.append(block)
+                self.means.append(mean)
                 idx = len(self.blocks) - 1
                 if path.startswith("albedo:"):
                     self.true_albedo.add(idx)
@@ -523,12 +575,15 @@ def build_cell(cell, records, vfs, verbose=True, extra=None):
             print(f"  missing meshes: {sorted(meshes.missing)[:10]}")
         if atlas.missing:
             print(f"  missing textures: {sorted(atlas.missing)[:10]}")
+        if MATERIAL_MODE in MATERIAL_SUFFIX:
+            print(f"  material maps ({MATERIAL_MODE}): {atlas.with_material} of {len(atlas.blocks) - 1} textures")
         if skipped:
             print(f"  skipped refs by type: {skipped}")
 
     return dict(verts=verts, tris=tris, uv=uv, col=col, emis=emi, acol=acol, tmat=tmat, town=town,
                 materials=materials, atlas=atlas.array(), true_albedo=sorted(atlas.true_albedo), lights=lights,
                 tex_names={v: k for k, v in atlas.index.items() if v > 0},
+                tex_means=list(atlas.means),
                 missing_meshes=sorted(meshes.missing),
                 missing_textures=sorted(atlas.missing))
 

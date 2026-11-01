@@ -33,6 +33,9 @@ DEFAULTS = {
     "ao_base": "E:\\SteamLibrary\\steamapps\\common\\Morrowind\\mods\\Vurt's\\ascadian\\Meshes\\f\\Новая папка",
     "ao_vanilla": "", "ao_rays": "256", "ao_bounces": "3", "ao_maxdist": "64", "ao_replace": False,
     "orm_out": r"E:\SteamLibrary\steamapps\common\Morrowind\mods\ORMfromSpec",
+    "alb_lift": True, "alb_strength": "0.6",
+    "alb_table_on": True, "alb_table": os.path.join(HERE, "albedo_table.csv"),
+    "material_maps": "off",
 }
 
 
@@ -59,6 +62,12 @@ def build_command(job, s):
     """Command line for a job (list of arguments)."""
     py = [sys.executable, "-u"]
     albedo = ["--albedo-dir", s["albedo"], "--albedo-suffix", s["albedo_suffix"]] if s.get("albedo") else []
+    if not s.get("alb_lift", True):
+        albedo.append("--no-albedo-lift")
+    albedo += ["--albedo-strength", str(s.get("alb_strength") or "0.6").replace(",", ".")]
+    if s.get("alb_table_on", True) and s.get("alb_table"):
+        albedo += ["--albedo-table", s["alb_table"]]
+    albedo += ["--material-maps", s.get("material_maps") or "off"]
     if job == "interiors":
         cmd = py + [os.path.join(HERE, "bake_interiors.py"), "--cfg", s["cfg"], "--out", s["out"], "--cells", s["cells"]]
         if s.get("skip_existing"):
@@ -163,7 +172,7 @@ header{padding:14px 20px;border-bottom:1px solid var(--bd)}h1{margin:0;font-size
 main{display:grid;grid-template-columns:minmax(380px,560px) 1fr;gap:16px;padding:16px 20px}
 section{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:12px 14px;margin-bottom:12px}
 h2{font-size:15px;margin:0 0 8px}label{display:block;margin:6px 0 2px;color:var(--mut);font-size:12px}
-input[type=text],textarea{width:100%;box-sizing:border-box;background:#17191b;color:var(--fg);border:1px solid var(--bd);border-radius:5px;padding:5px 7px;font:13px Consolas,monospace}
+input[type=text],textarea,select{width:100%;box-sizing:border-box;background:#17191b;color:var(--fg);border:1px solid var(--bd);border-radius:5px;padding:5px 7px;font:13px Consolas,monospace}
 textarea{height:46px;resize:vertical}.row{display:flex;gap:8px}.row>div{flex:1}
 button{background:var(--acc);color:#1d1f22;border:0;border-radius:5px;padding:6px 14px;font-weight:600;cursor:pointer;margin-top:8px}
 button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:default}
@@ -179,6 +188,17 @@ button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:
 <label>Папка мода (результат запекания)</label><input type=text id=out>
 <div class=row><div><label>Albedo без AO (необязательно)</label><input type=text id=albedo></div>
 <div><label>Суффикс albedo</label><input type=text id=albedo_suffix></div></div></section>
+
+<section><h2>Отражающая способность при запекании</h2>
+<div class=hint>Только для отражённого света в запечке; на экране текстуры не меняются. После изменения нужна перезапечка.</div>
+<label><input type=checkbox id=alb_table_on> таблица материалов по именам текстур</label>
+<input type=text id=alb_table>
+<div class=hint>Текстура из таблицы получает отражающую способность своего материала (средняя по текстуре, рисунок сохраняется).</div>
+<label><input type=checkbox id=alb_lift> кривая поправки для текстур не из таблицы</label>
+<div class=row><div><label>Сила кривой: среднее → сила × √среднего</label><input type=text id=alb_strength></div>
+<div><label>Карты материалов</label><select id=material_maps>
+<option value=off>откл.</option><option value=orm>ORM (_orm: металл без диффузного отражения)</option>
+<option value=gloss>glossiness (_spec OpenMW: доля блика)</option></select></div></div></section>
 
 <section><h2>Интерьеры</h2>
 <label>Маски ячеек через ; (balmora*;vivec*), * — вся игра</label><input type=text id=cells>
@@ -222,7 +242,7 @@ button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:
 <div><div id=status>—</div><button class=sec id=stop onclick="stopJob()">Остановить</button>
 <div id=log></div></div></main>
 <script>
-const F=['cfg','out','albedo','albedo_suffix','cells','skip_existing','phys_flames','regions','boxes','grids','pad','spacing','rays','bounces','suns','hor','vc_out','vanilla_dirs','ao_out','ao_src','ao_base','ao_vanilla','ao_rays','ao_bounces','ao_maxdist','ao_replace','orm_out'];
+const F=['cfg','out','albedo','albedo_suffix','cells','skip_existing','phys_flames','regions','boxes','grids','pad','spacing','rays','bounces','suns','hor','vc_out','vanilla_dirs','ao_out','ao_src','ao_base','ao_vanilla','ao_rays','ao_bounces','ao_maxdist','ao_replace','orm_out','alb_lift','alb_strength','alb_table_on','alb_table','material_maps'];
 let total=0;
 function vals(){const o={};for(const k of F){const e=document.getElementById(k);o[k]=e.type=='checkbox'?e.checked:e.value}return o}
 async function init(){const s=await (await fetch('/settings')).json();for(const k of F){const e=document.getElementById(k);if(e.type=='checkbox')e.checked=!!s[k];else e.value=s[k]??''}poll()}

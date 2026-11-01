@@ -42,6 +42,15 @@ def main():
                          "matched by file name, wins over the game's textures")
     ap.add_argument("--albedo-suffix", default="",
                     help="name suffix of those files, e.g. _albedo for tx_wall_albedo.dds")
+    ap.add_argument("--no-albedo-lift", action="store_true",
+                    help="no brightness correction curve for textures that are not in the albedo table")
+    ap.add_argument("--albedo-strength", type=float, default=0.6,
+                    help="correction curve: texture mean -> STRENGTH * sqrt(mean) (prep.ALB_A)")
+    ap.add_argument("--albedo-table", default="",
+                    help="table of real albedo by texture name (albedo_table.csv); empty = none")
+    ap.add_argument("--material-maps", choices=("off", "orm", "gloss"), default="off",
+                    help="material maps for the diffuse reflectance: off, orm (_orm: metal), "
+                         "gloss (_spec in the OpenMW format: specular reflectance)")
     ap.add_argument("--skip-existing", action="store_true",
                     help="do not rebake cells whose shader already exists in --out (resume an interrupted run)")
     ap.add_argument("--designer-lights", action="store_true",
@@ -61,6 +70,10 @@ def main():
     if args.albedo_dir:
         game.vfs.set_albedo_dirs(args.albedo_dir, args.albedo_suffix)
         print(f"{len(game.vfs.albedo)} albedo textures from {args.albedo_dir}")
+    prep.configure(lift=not args.no_albedo_lift, strength=args.albedo_strength, table=args.albedo_table or "")
+    scene.MATERIAL_MODE = args.material_maps
+    print(f"albedo: curve {'off' if args.no_albedo_lift else 'strength %.2f' % args.albedo_strength}, "
+          f"table {len(prep.TABLE)} rows, material maps {args.material_maps}")
     att = baker.attenuation_from_fallback(cfg["fallback"])
 
     os.makedirs(args.out, exist_ok=True)

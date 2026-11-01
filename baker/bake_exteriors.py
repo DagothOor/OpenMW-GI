@@ -96,6 +96,15 @@ def main():
                     help="baked sun shadows (horizon maps): grid spacing in game units, 0 = none")
     ap.add_argument("--albedo-dir", action="append", default=[])
     ap.add_argument("--albedo-suffix", default="")
+    ap.add_argument("--no-albedo-lift", action="store_true",
+                    help="no brightness correction curve for textures that are not in the albedo table")
+    ap.add_argument("--albedo-strength", type=float, default=0.6,
+                    help="correction curve: texture mean -> STRENGTH * sqrt(mean) (prep.ALB_A)")
+    ap.add_argument("--albedo-table", default="",
+                    help="table of real albedo by texture name (albedo_table.csv); empty = none")
+    ap.add_argument("--material-maps", choices=("off", "orm", "gloss"), default="off",
+                    help="material maps for the diffuse reflectance: off, orm (_orm: metal), "
+                         "gloss (_spec in the OpenMW format: specular reflectance)")
     args = ap.parse_args()
 
     cfg = parse_openmw_cfg(args.cfg)
@@ -104,6 +113,10 @@ def main():
     game = Game(cfg["data"], content, cfg["fallback-archive"], encoding=cfg["encoding"])
     if args.albedo_dir:
         game.vfs.set_albedo_dirs(args.albedo_dir, args.albedo_suffix)
+    prep.configure(lift=not args.no_albedo_lift, strength=args.albedo_strength, table=args.albedo_table or "")
+    scene.MATERIAL_MODE = args.material_maps
+    print(f"albedo: curve {'off' if args.no_albedo_lift else 'strength %.2f' % args.albedo_strength}, "
+          f"table {len(prep.TABLE)} rows, material maps {args.material_maps}")
     match_sun = read_match_sun(args.cfg)
     print(f"match sunlight to sun: {match_sun}")
 
