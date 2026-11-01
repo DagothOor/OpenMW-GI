@@ -497,11 +497,27 @@ def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, na
     ch_sky = np.ones(valid.shape + (4,), np.float32)
     ch_sky[..., :3] = bsky[..., :, 0] / np.maximum(bsky_l[..., 0:1], 1e-6)
     sun_l = np.einsum("c,xyzkcj->xyzkj", LUM, sun)
+    # Colour of the sun bounce.  Measured (Caldera, Seyda Neen, 01.11): it
+    # hardly changes during the day (median dE 0.3-0.9 for orbit -0.5..0.5),
+    # but near the horizon the sun lights the walls of one side only and the
+    # colour does change (median dE 4-10).  So: one colour for the day
+    # positions, an own colour for the two positions at each end.
+    day_k, end_k = sun_colour_groups(K)
     ch_sun = np.ones(valid.shape + (4,), np.float32)
-    tot = sun[..., :, :, 0].sum(3)                           # (X,Y,Z,3)
-    ch_sun[..., :3] = tot / np.maximum(sun_l[..., 0].sum(3)[..., None], 1e-6)
+    tot = np.take(sun, day_k, axis=3)[..., 0].sum(3)         # (X,Y,Z,3)
+    lday = np.take(sun_l, day_k, axis=3)[..., 0].sum(3)      # (X,Y,Z)
+    ch_sun[..., :3] = tot / np.maximum(lday[..., None], 1e-6)
+    ch_sun[..., :3] = np.where(lday[..., None] > 1e-6, ch_sun[..., :3], 1.0)
+    # end positions: colour of luminance 1 as (r, b); g follows from the
+    # luminance.  Two positions per volume.
+    endc = np.zeros(valid.shape + (len(end_k) * 2,), np.float32)
+    for j, k in enumerate(end_k):
+        lk = sun_l[..., k, 0]
+        c = sun[..., k, :, 0] / np.maximum(lk[..., None], 1e-6)
+        c = np.where(lk[..., None] > 1e-6, c, ch_sun[..., :3])
+        endc[..., 2 * j] = c[..., 0]
+        endc[..., 2 * j + 1] = c[..., 2]
     ch_sky[..., :3] = np.where(bsky_l[..., 0:1] > 1e-6, ch_sky[..., :3], 1.0)
-    ch_sun[..., :3] = np.where(sun_l[..., 0].sum(3)[..., None] > 1e-6, ch_sun[..., :3], 1.0)
     c0 = np.abs(vsky[..., 0]) + 1e-6
     vsky[..., 0] = np.where(valid > 0, c0, np.where(filled, -c0, -60000.0))
     vols = [vsky, bsky_l, ch_sky, ch_sun] + [sun_l[..., k, :] for k in range(K)]
@@ -519,6 +535,10 @@ def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, na
         poff = np.zeros(valid.shape + (4,), np.float32)
     vols.append(poff.astype(np.float32))
     poff_tex = 4 + K + ND
+    NE = (len(end_k) * 2 + 3) // 4
+    epad = np.ones(valid.shape + (NE * 4,), np.float32)
+    epad[..., :endc.shape[-1]] = endc
+    vols += [epad[..., 4 * j:4 * j + 4] for j in range(NE)]
     ind, packed, info = pack_bricks(vols, valid, filled, res["vis"], state_vol=0)
     samplers = []
 
@@ -563,6 +583,7 @@ def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, na
     text = text.replace("@SUNFETCH@", fetch)
     text = text.replace("@DSUNFETCH@", dfetch)
     text = text.replace("@POFFTEX@", f"igiTex{poff_tex}")
+    text = text.replace("@SUNCOLFETCH@", sun_colour_fetch(K, poff_tex + 1))
     text = text.replace("@REGION@", region.replace('"', "'"))
     text = text.replace("@ORIGIN@", vec(o))
     text = text.replace("@SPACING@", f"{res['spacing']:.4f}")
@@ -582,6 +603,30 @@ def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, na
     lo = res["origin"]
     hi = res["origin"] + (np.array(res["dims"]) - 1) * res["spacing"]
     return name, (float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1]))
+
+
+def sun_colour_groups(K):
+    """Sun positions sharing one bounce colour (the day) and the positions
+    with an own colour (two at each end of the arc)."""
+    end_k = [0, 1, K - 2, K - 1] if K >= 6 else []
+    day_k = [k for k in range(K) if k not in end_k]
+    return day_k, end_k
+
+
+def sun_colour_fetch(K, first_tex):
+    """GLSL lines returning the bounce colour of sun position k (shader
+    function sunColour); first_tex = number of the first end-colour volume,
+    None for bakes without them (all positions use the day colour)."""
+    day_k, end_k = sun_colour_groups(K)
+    if first_tex is None or not end_k:
+        return ""
+    lines = []
+    for j, k in enumerate(end_k):
+        tex = f"igiTex{first_tex + (2 * j) // 4}"
+        comp = "xy" if (2 * j) % 4 == 0 else "zw"
+        lines.append(f"        if (k == {k}) {{ vec2 rb = omw_Texture3D({tex}, t).{comp}; "
+                     f"return vec3(rb.x, (1.0 - 0.2126 * rb.x - 0.0722 * rb.y) / 0.7152, rb.y); }}")
+    return "\n".join(lines)
 
 
 EXT_DEFAULT = "igi_ext_sky"

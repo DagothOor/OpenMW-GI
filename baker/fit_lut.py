@@ -40,8 +40,12 @@ GROUPS = {   # file name prefix -> (group, weight)
     "1exposureextevening": ("evening", 1.0),
     "2exposureextevening": ("evening", 0.5),   # reference maybe with fog
     "5exposureextevening": ("evening", 1.0),
-    "6exposureextnight": ("night", 1.0),
-    "3exposureint": ("interior", 1.0),
+    # Not used (01.11): with a single pair, matching the distribution forces
+    # that one scene's palette on every scene of the condition - the interior
+    # pair (candle-lit, all orange) turned every interior orange.  A condition
+    # needs several pairs of different scenes.
+    # "6exposureextnight": ("night", 1.0),
+    # "3exposureint": ("interior", 1.0),
     # "4indirectlightprobes": the reference relights the scene, not used
 }
 CONDITIONS = ("day", "evening", "night", "interior")

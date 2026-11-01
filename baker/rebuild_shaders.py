@@ -119,6 +119,9 @@ def rebuild_exterior(s):
     t = t.replace("@SAMPLERS@", "\n".join(x.rstrip("\n") + "\n" for x in smp))
     t = t.replace("@SUNFETCH@", fetch).replace("@DSUNFETCH@", dfetch)
     t = t.replace("@POFFTEX@", f"igiTex{4 + K + ND}")
+    # bakes since 01.11 have the end-of-arc bounce colours after the offsets
+    ntex = len(re.findall(r"^sampler_3d igiTex\d+ ", "".join(smp), re.M))
+    t = t.replace("@SUNCOLFETCH@", writer.sun_colour_fetch(K, 4 + K + ND + 1 if ntex > 4 + K + ND + 1 else None))
     t = t.replace("@REGION@", v["REGION"]).replace("@VERSION@", writer.MODEL_VERSION)
     for k in ("ORIGIN", "SPACING", "DIMS", "BDIMS", "ADIMS", "BRICK", "NSUN", "MATCHSUN", "GLOBAL",
               "HORIZON", "HORIGIN", "HSPACING", "HDIMS", "HBDIMS", "HADIMS"):

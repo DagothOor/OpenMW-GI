@@ -264,6 +264,15 @@ fragment main {
         return vec4(0.0);
     }
 
+    // colour (luminance 1) of the sun bounce for sun position k: the day
+    // positions share chDay, the two positions at each end of the arc have
+    // their own (writer.sun_colour_groups)
+    vec3 sunColour(int k, vec3 t, vec3 chDay)
+    {
+@SUNCOLFETCH@
+        return chDay;
+    }
+
     // direct sun visibility of the probe's cell for sun position k (leaves)
     float dsunVis(int k, vec3 t)
     {
@@ -312,10 +321,11 @@ fragment main {
             float bl = max(l1(omw_Texture3D(igiTex1, t), N), 0.0);
             vec3 chSky = omw_Texture3D(igiTex2, t).rgb;
             vec3 chSun = omw_Texture3D(igiTex3, t).rgb;
-            float sl = mix(max(l1(sunCoef(k0, t), N), 0.0), max(l1(sunCoef(k1, t), N), 0.0), kf);
+            vec3 sb = mix(max(l1(sunCoef(k0, t), N), 0.0) * sunColour(k0, t, chSun),
+                          max(l1(sunCoef(k1, t), N), 0.0) * sunColour(k1, t, chSun), kf);
             aV[s] += w * max(l1(v, N), 0.0);
             aB[s] += w * bl * chSky;
-            aS[s] += w * sl * chSun;
+            aS[s] += w * sb;
             aD[s] += w * mix(dsunVis(k0, t), dsunVis(k1, t), kf);
             ws[s] += w;
         }
@@ -427,7 +437,7 @@ fragment main {
     // the two positions around the current one are blended, and the 8 points
     // around P (moved off the surface along N) are interpolated.  Points on
     // the other side of the surface are left out (no light through walls).
-    float horizonShadow(vec3 P, vec3 N, float orbit, float spread, float domeShare, out float found)
+    float horizonShadow(vec3 P, vec3 N, float orbit, float spread, float domeShare, float Wpen, out float found)
     {
         found = 0.0;
 #if IGI_HORIZON
@@ -436,14 +446,17 @@ fragment main {
         vec3 f = q - b0;
         float ks = clamp(orbit * 0.5 + 0.5, 0.0, 1.0) * (HOR_NSTEP - 1.0);
         float k0 = min(floor(ks), HOR_NSTEP - 2.0);
-        float kf = smoothstep(0.0, 1.0, ks - k0);
-        float sum = 0.0;
-        float wsum = 0.0;
-        // Derivatives of the reconstructed field, used below to measure the
-        // distance to the shadow edge in game units instead of in field units.
-        float gx = 0.0;
-        float gy = 0.0;
-        float gz = 0.0;
+        float kf = clamp(ks - k0, 0.0, 1.0);
+        // The two baked sun positions around the current one are reconstructed
+        // SEPARATELY (value and slope of the visibility field for each), turned
+        // into distances to their shadow edges, and the distances are blended.
+        // Blending the visibilities instead (the earlier code) left the band
+        // between the two edges half lit: one step of the arc is ~6 deg, so for
+        // the long shadows of hills and houses that band is wide and the shadow
+        // looked washed out next to the shadow map's.  Blending distances moves
+        // the edge from one position to the other instead.
+        float sum0 = 0.0, sum1 = 0.0, wsum = 0.0;
+        vec3 g0 = vec3(0.0), g1 = vec3(0.0);
         for (int c = 0; c < 8; ++c)
         {
             vec3 o = vec3(float(c - (c / 2) * 2), float(c / 2 - (c / 4) * 2), float(c / 4));
@@ -465,60 +478,47 @@ fragment main {
             vec4 v = floor(omw_Texture3D(igiHor, (a + 0.5) / HOR_ADIMS) * 255.0 + 0.5);
             if (v.a < 128.0)
                 continue;   // no data (inside a wall)
-            float sv = mix(horBit(v, k0), horBit(v, k0 + 1.0), kf);
-            if (spread > 0.05)
-            {
-                // Weather: the wider the sun's disc (clouds), the more of the arc
-                // counts.  This is the physical penumbra of the light source.
-                float s1 = horBit(v, clamp(floor(ks - spread + 0.5), 0.0, HOR_NSTEP - 1.0));
-                float s2 = horBit(v, clamp(floor(ks + spread + 0.5), 0.0, HOR_NSTEP - 1.0));
-                float s3 = horBit(v, clamp(floor(ks - 2.0 * spread + 0.5), 0.0, HOR_NSTEP - 1.0));
-                float s4 = horBit(v, clamp(floor(ks + 2.0 * spread + 0.5), 0.0, HOR_NSTEP - 1.0));
-                sv = 0.36 * sv + 0.22 * (s1 + s2) + 0.10 * (s3 + s4);
-            }
+            float s0 = horBit(v, k0);
+            float s1 = horBit(v, k0 + 1.0);
             if (domeShare > 0.01)
             {
-                // Full-arc sky-dome occlusion from the existing 31-bit horizon map:
-                // at night and in overcast weather, where the light comes from the
-                // whole sky rather than from one direction.
+                // sky-dome occlusion from the 31 bits (light from the whole sky)
                 float dome = (horBit(v, 3.0) + horBit(v, 7.0) + horBit(v, 11.0) +
                               horBit(v, 15.0) + horBit(v, 19.0) + horBit(v, 23.0) + horBit(v, 27.0)) / 7.0;
-                sv = mix(sv, dome, domeShare);
+                s0 = mix(s0, dome, domeShare);
+                s1 = mix(s1, dome, domeShare);
             }
-            sum += w * sv;
+            sum0 += w * s0;
+            sum1 += w * s1;
             wsum += w;
             // d(trilinear)/d(fraction) along each axis: a corner enters with +1 if
             // it is the far one on that axis and -1 if the near one
-            gx += (o.x * 2.0 - 1.0) * w3.y * w3.z * nw * sv;
-            gy += (o.y * 2.0 - 1.0) * w3.x * w3.z * nw * sv;
-            gz += (o.z * 2.0 - 1.0) * w3.x * w3.y * nw * sv;
+            vec3 dg = vec3((o.x * 2.0 - 1.0) * w3.y * w3.z, (o.y * 2.0 - 1.0) * w3.x * w3.z,
+                           (o.z * 2.0 - 1.0) * w3.x * w3.y) * nw;
+            g0 += dg * s0;
+            g1 += dg * s1;
         }
         if (wsum > 1e-4)
         {
             found = 1.0;
-            float v = sum / wsum;
-            // The value is visibility: 1 lit, 0 shadowed.  Where it crosses 0.5 is
-            // the shadow edge, and it runs continuously through the cell.
-            //
-            // The transition used to be defined as a width in FIELD units (a band
-            // of values around 0.5).  On a coarse grid the field's slope varies
-            // from cell to cell, so that band mapped to a different width in game
-            // units everywhere: steep where the data flips between two corners,
-            // flat where it does not.  The result read as chunky, stepped edges.
-            //
-            // Dividing by the slope converts the same contour into a distance in
-            // GAME UNITS, so the transition has one width everywhere and the edge
-            // is a clean line at any grid density - no finer maps needed.
-            float inv = 1.0 / max(wsum, 1e-4);
-            vec3 grad = vec3(gx, gy, gz) * inv / HOR_SPACING;
-            float gl = length(grad);
-            float d = gl > 1e-5 ? (v - 0.5) / gl : (v > 0.5 ? 1e4 : -1e4);
-            // Penumbra half width, in game units.  This is where the weather
-            // belongs: the sun's disc is ~0.5 deg across, so a clear-sky edge is
-            // a couple of game units wide, and under overcast the light comes
-            // from everywhere and the edge must blur out to half a grid cell.
-            // spread is 1 - clearSky, set by the caller from omw.sunVis.
+            // Visibility field: 1 lit, 0 shadowed, the edge where it crosses
+            // 0.5.  Dividing by the field's slope turns the value into a
+            // distance to the edge in GAME UNITS, so the edge has one width
+            // everywhere instead of the width of a grid cell (see design doc 4).
+            float inv = 1.0 / wsum;
+            float lim = 4.0 * HOR_SPACING;   // beyond: "far from any edge"
+            float v0 = sum0 * inv, v1 = sum1 * inv;
+            float l0 = length(g0 * inv / HOR_SPACING), l1v = length(g1 * inv / HOR_SPACING);
+            float d0 = l0 > 1e-5 ? clamp((v0 - 0.5) / l0, -lim, lim) : (v0 > 0.5 ? lim : -lim);
+            float d1 = l1v > 1e-5 ? clamp((v1 - 0.5) / l1v, -lim, lim) : (v1 > 0.5 ? lim : -lim);
+            float d = mix(d0, d1, kf);
+            // Penumbra half width in game units: the caller's physical penumbra
+            // (sun's angular radius * distance to the occluder, the same the
+            // engine's shadow map gets), else from the weather (spread =
+            // 1 - clearSky): clear a couple of units, overcast half a cell.
             float W = HOR_SPACING * (0.05 + 0.45 * clamp(spread, 0.0, 1.0));
+            if (Wpen > 0.0)
+                W = clamp(Wpen, 0.05 * HOR_SPACING, 4.0 * HOR_SPACING);
             return smoothstep(-W, W, d);
         }
 #endif
@@ -764,6 +764,18 @@ fragment main {
         float sunVis = clamp(omw.sunVis, 0.0, 1.0);
         float day = smoothstep(-0.02, 0.05, l.z) * (omw.sunPos.z > 0.0 ? 1.0 : 0.0);
         float clearSky = smoothstep(0.45, 0.95, sunVis);
+        // Fog, ash storms, blight and blizzards scatter the sunlight that still
+        // gets through: the sun is a wide glow, the shadows are soft, even when
+        // the weather's sun visibility (sunVis) is high.  Both the shadow map
+        // and the horizon map take their penumbra from clearSky.
+        {
+            int w0 = omw.weatherID;
+            int w1 = omw.nextWeatherID;
+            float h0 = (w0 == 2 || w0 == 6 || w0 == 7 || w0 == 9) ? 1.0 : 0.0;
+            float h1 = (w1 == 2 || w1 == 6 || w1 == 7 || w1 == 9) ? 1.0 : 0.0;
+            float haze = w1 >= 0 ? mix(h0, h1, clamp(omw.weatherTransition, 0.0, 1.0)) : h0;
+            clearSky *= 1.0 - haze;
+        }
         // At night, omw.skyColor is near black while the night atmosphere ambient is in A.
         // Do NOT add sunEng into Asky (which made cs=0 grass blades 5x brighter than the
         // ground!); instead keep Asky = A * uSkyLight at night and keep sun = sunEng,
@@ -797,8 +809,17 @@ fragment main {
         // deep night with the moons from moons.lua: the shadows along the engine's
         // night direction are not used (see the moons below), skip them
         bool nightOnly = uMoonMode > 0.5 && day < 0.001;
+        // penumbra: angular radius of the sun (clear 0.27 deg, haze up to 2.5
+        // deg) times the distance to the occluder found in screen space
+        float halfAngle = mix(0.0436, 0.00465, clearSky);
+        float Rpen = -1.0;   // not known
+        if (!nightOnly && !leaf && cs > 0.0)
+        {
+            float bd = blockerDistance(P, N, l, 1024.0, rnd);
+            Rpen = bd < 1024.0 ? halfAngle * bd : -1.0;
+        }
         if (!nightOnly && !outside && (cs > 0.0 || leaf) && uHorizonShadows > 0.5)
-            Sh = horizonShadow(P, N, orbit, horSpread, horDome, hFound);
+            Sh = horizonShadow(P, N, orbit, horSpread, horDome, Rpen, hFound);
 
         if (leaf)
         {
@@ -809,10 +830,7 @@ fragment main {
         else if (!nightOnly && cs > 0.0 && hFound > 0.5 && uHorizonShadows > 1.5)
         {
             Sphys = min(Sh, S);   // baked horizon and the engine's map joined, not replaced
-            float halfAngle = mix(0.0436, 0.00465, sunVis);
-            float bd = blockerDistance(P, N, l, 1024.0, rnd);
-            float Rpen = bd < 1024.0 ? halfAngle * bd : 0.0;   // not found: no widening
-            float Ssoft = softSunShadow(P, N, S, rnd, Rpen);
+            float Ssoft = softSunShadow(P, N, S, rnd, max(Rpen, 0.0));   // not found: no widening
             Sphys = min(Sphys, Ssoft);
             if (Sphys > 0.0)
                 Sphys = min(Sphys, contactShadow(P, N, l, uContactLength, rnd));
@@ -827,11 +845,8 @@ fragment main {
             // there.  Before, the near side had only the shadow map and the far
             // side only the horizon map: two differently made shadows met on a
             // visible line.
-            float halfAngle = mix(0.0436, 0.00465, sunVis);
-            float bd = blockerDistance(P, N, l, 1024.0, rnd);
-            float Rpen = bd < 1024.0 ? halfAngle * bd : 0.0;   // not found: no widening
             float wf = smoothstep(0.8 * uShadowDistance, 0.9 * uShadowDistance, length(P - omw.eyePos.xyz));
-            float Smap = wf < 1.0 ? softSunShadow(P, N, S, rnd, Rpen) : 1.0;
+            float Smap = wf < 1.0 ? softSunShadow(P, N, S, rnd, max(Rpen, 0.0)) : 1.0;   // Rpen not found: no widening
             Smap = mix(Smap, 1.0, wf);
             if (hFound > 0.5)
                 Sphys = min(Smap, Sh);
@@ -992,7 +1007,7 @@ fragment main {
         if (uHorizonShadows > 2.5)
         {
             float fd;
-            float sd = horizonShadow(P, N, orbit, horSpread, horDome, fd);
+            float sd = horizonShadow(P, N, orbit, horSpread, horDome, -1.0, fd);
             omw_FragColor.rgb = fd > 0.5 ? vec3(sd) * IGI_HEADROOM : vec3(IGI_HEADROOM, 0.0, 0.0);
             return;
         }
