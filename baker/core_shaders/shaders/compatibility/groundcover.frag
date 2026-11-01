@@ -82,7 +82,17 @@ void main()
     // The engine's hard shadow edge would otherwise stay in the picture.
     float igiShadow = shadowing;
 #ifdef IGI_PHYSICAL_FALLOFF
-    igiSpecShadow = igiShadow;   // sun highlight keeps the engine shadow
+    // Sun highlight: shadowed by the engine's shadow map only.  Beyond the
+    // map (0.8 .. 0.9 of its distance, the same band where the post shaders
+    // hand the sun shadow over to the horizon maps) the post shaders shadow
+    // the sunlight with data the engine does not have; they can only scale
+    // the whole colour, so a highlight drawn here would stay in their
+    // shadows as a pale glare.  It is faded out there instead.
+    float igiSpecFar = 1.0;
+#if SHADOWS
+    igiSpecFar = 1.0 - smoothstep(0.8 * maximumShadowMapDistance, 0.9 * maximumShadowMapDistance, length(passViewPos));
+#endif
+    igiSpecShadow = igiShadow * igiSpecFar;
 #endif
 #if IGI_SUN_SHADOW_IN_POST
     shadowing = 1.0;

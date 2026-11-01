@@ -6,7 +6,7 @@ contactLampsDescription: "Ray length in game units (32 is reasonable), 0 = off. 
 contactSunName: "Screen space shadows of the sun"
 contactSunDescription: "Ray length in game units (64 = about 90 cm), 0 = off. Meant for small details right at the surface; a long ray makes false shadows."
 horizonName: "Baked sun shadows (horizon maps)"
-horizonDescription: "0 = off, 1 = together with the engine's shadows (near: both joined, beyond them: baked only), 2 = everywhere instead of the engine's shadow map (engine shadows off: weak PCs, Steam Deck), 3 = debug view: grey = baked sun visibility, red = places without baked data."
+horizonDescription: "0 = off, 1 = beyond the engine's shadows (near: the engine's shadow map only, farther: baked only), 2 = everywhere instead of the engine's shadow map (engine shadows off: weak PCs, Steam Deck), 3 = debug view: grey = baked sun visibility, red = places without baked data."
 shadowDistanceName: "Engine shadow distance"
 shadowDistanceDescription: "Must equal [Shadows] maximum shadow map distance in settings.cfg. Farther, the horizon maps give the shadows."
 debugViewName: "Debug view"

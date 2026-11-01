@@ -582,8 +582,8 @@ fragment main(rt1=@CMRT@) {
     // Baked sun shadow with a smooth edge.  horizonDist is the distance to
     // the edge, reconstructed from a 16-unit grid; its zero line follows the
     // grid cells in small steps (the "staircase").  The distance is averaged
-    // over a disc of one grid cell on the surface (centre and 6 points
-    // around), which straightens the line - corners get rounded, which is the
+    // over a disc of two grid cells on the surface (centre and two rings
+    // of 6 points), which straightens the line - corners get rounded, which is the
     // price - and only then turned into the shadow edge with the physical
     // penumbra width W, so the edge stays as sharp (or soft) as the light
     // makes it: averaging the distance does not blur the edge itself.
@@ -592,7 +592,6 @@ fragment main(rt1=@CMRT@) {
         found = 0.0;
         vec3 t1 = normalize(abs(N.z) < 0.9 ? cross(N, vec3(0.0, 0.0, 1.0)) : cross(N, vec3(1.0, 0.0, 0.0)));
         vec3 t2 = cross(N, t1);
-        float r = 0.5 * HOR_SPACING;
         float fc;
         float dc = horizonDist(P, N, orbit, domeShare, fc);
         if (fc < 0.5)
@@ -600,15 +599,21 @@ fragment main(rt1=@CMRT@) {
         found = 1.0;
         float dsum = 2.0 * dc;
         float wsum = 2.0;
-        for (int k = 0; k < 6; ++k)
+        // two rings: half a cell and a whole cell (rotated by 30 deg): the
+        // steps of the grid are one cell long, a disc of one cell straightens
+        // them; the outer ring weighs half
+        for (int k = 0; k < 12; ++k)
         {
-            float a = float(k) * 1.0471976;
+            float outer = k < 6 ? 0.0 : 1.0;
+            float a = float(k) * 1.0471976 + outer * 0.5235988;
+            float r = (0.5 + 0.5 * outer) * HOR_SPACING;
+            float wk = 1.0 - 0.5 * outer;
             float fk;
             float dk = horizonDist(P + (t1 * cos(a) + t2 * sin(a)) * r, N, orbit, domeShare, fk);
             if (fk > 0.5)
             {
-                dsum += dk;
-                wsum += 1.0;
+                dsum += wk * dk;
+                wsum += wk;
             }
         }
         float d = dsum / wsum;
@@ -946,14 +951,26 @@ fragment main(rt1=@CMRT@) {
             float bd = blockerDistance(P, N, l, 1024.0, rnd);
             Rpen = bd < 1024.0 ? halfAngle * bd : -1.0;
         }
-        if (!nightOnly && !outside && (cs > 0.0 || leaf) && uHorizonShadows > 0.5)
+        if (!nightOnly && !outside && (cs > 0.0 || leaf) && uHorizonShadows > 1.5)
             Sh = horizonShadow(P, N, orbit, horSpread, horDome, Rpen, hFound);
 
         if (leaf)
         {
             Sphys = min(dvis, S);
-            if (hFound > 0.5 && uHorizonShadows > 0.5)
-                Sphys = min(Sphys, Sh);
+            if (hFound > 0.5 && uHorizonShadows > 1.5)
+                Sphys = min(Sphys, Sh);   // horizon everywhere (engine shadows off)
+            else if (!nightOnly && !outside && uHorizonShadows > 0.5)
+            {
+                // as for solid surfaces: the horizon map only beyond the shadow map
+                float wf = smoothstep(0.8 * uShadowDistance, 0.9 * uShadowDistance, length(P - omw.eyePos.xyz));
+                if (wf > 0.0)
+                {
+                    float hf;
+                    float Shf = horizonShadow(P, N, orbit, horSpread, horDome, Rpen, hf);
+                    if (hf > 0.5)
+                        Sphys = mix(Sphys, min(dvis, Shf), wf);
+                }
+            }
         }
         else if (!nightOnly && cs > 0.0 && hFound > 0.5 && uHorizonShadows > 1.5)
         {
@@ -965,21 +982,25 @@ fragment main(rt1=@CMRT@) {
         }
         else if (!nightOnly && cs > 0.0)
         {
-            // Near: the engine's shadow map (softened); far: none.  The baked
-            // horizon shadow is joined (min) at EVERY distance, and the screen
-            // space shadow too, so the shadows of houses and hills are the same
-            // on both sides of the shadow map's end; only the fine detail that
-            // the bake does not have (characters, small things) fades out
-            // there.  Before, the near side had only the shadow map and the far
-            // side only the horizon map: two differently made shadows met on a
-            // visible line.
+            // Near: the engine's shadow map (softened) ALONE; far: the baked
+            // horizon map ALONE; in between (0.8 .. 0.9 of the shadow
+            // distance) one fades into the other.  They are never laid over
+            // each other: near, the shadow map has every shadow the bake has
+            // and more detail; far, the shadow map has nothing.  Both give
+            // visibility 0 in a full shadow, and the core shaders fade the sun
+            // highlight out over the same band (objects/terrain/groundcover
+            // .frag, igiSpecFar), so a shadow is equally dark on both sides.
             float wf = smoothstep(0.8 * uShadowDistance, 0.9 * uShadowDistance, length(P - omw.eyePos.xyz));
             float Smap = wf < 1.0 ? softSunShadow(P, N, S, rnd, max(Rpen, 0.0)) : 1.0;   // Rpen not found: no widening
-            Smap = mix(Smap, 1.0, wf);
-            if (hFound > 0.5)
-                Sphys = min(Smap, Sh);
-            else
-                Sphys = mix(Smap, dvis, wf);   // no horizon data here: the probes' sun visibility far away
+            float Sfar = dvis;   // no horizon data here: the probes' sun visibility
+            if (wf > 0.0 && !outside && uHorizonShadows > 0.5)
+            {
+                float hf;
+                float Shf = horizonShadow(P, N, orbit, horSpread, horDome, Rpen, hf);
+                if (hf > 0.5)
+                    Sfar = Shf;
+            }
+            Sphys = mix(Smap, Sfar, wf);
             if (Sphys > 0.0)
                 Sphys = min(Sphys, cm.x);   // screen space shadow, filtered (mask pass)
         }
