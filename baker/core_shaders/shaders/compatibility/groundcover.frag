@@ -81,19 +81,6 @@ void main()
     // it, the shadow goes to the post shaders in the length of the normal.
     // The engine's hard shadow edge would otherwise stay in the picture.
     float igiShadow = shadowing;
-#ifdef IGI_PHYSICAL_FALLOFF
-    // Sun highlight: shadowed by the engine's shadow map only.  Beyond the
-    // map (0.8 .. 0.9 of its distance, the same band where the post shaders
-    // hand the sun shadow over to the horizon maps) the post shaders shadow
-    // the sunlight with data the engine does not have; they can only scale
-    // the whole colour, so a highlight drawn here would stay in their
-    // shadows as a pale glare.  It is faded out there instead.
-    float igiSpecFar = 1.0;
-#if SHADOWS
-    igiSpecFar = 1.0 - smoothstep(0.8 * maximumShadowMapDistance, 0.9 * maximumShadowMapDistance, length(passViewPos));
-#endif
-    igiSpecShadow = igiShadow * igiSpecFar;
-#endif
 #if IGI_SUN_SHADOW_IN_POST
     shadowing = 1.0;
 #endif
@@ -129,10 +116,11 @@ void main()
     gl_FragData[0] = applyFogAtDist(gl_FragData[0], euclideanDepth, linearDepth, far);
 
 #if !@disableNormals
-    // IGI: the length of the normal carries the sun shadow for the InteriorGI
-    // post shaders: |n| = 0.5 + 0.5 * shadowing (1 = lit); grass gets
-    // |n| = 0.22 + 0.2 * shadowing, so the post shaders can tell them apart
-    gl_FragData[1].xyz = viewNormal * (0.11 + 0.1 * clamp(igiShadow, 0.0, 1.0)) + 0.5;
+    // IGI: the length of the normal carries the sun shadow (even pixels) or
+    // the share of the sun highlight (odd pixels), grass in the leaf range
+    // |n| = 0.22 + 0.2 v, see objects.frag
+    float igiV = mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) < 0.5 ? clamp(igiShadow, 0.0, 1.0) : igiSpecShare;
+    gl_FragData[1].xyz = viewNormal * (0.11 + 0.1 * igiV) + 0.5;
 #endif
 
     applyShadowDebugOverlay();

@@ -147,12 +147,15 @@
 #define PBR_COMPRESSED_FALLOFF 1
 // IGI: inverse square falloff with the intensity of the InteriorGI baker
 #define IGI_PHYSICAL_FALLOFF 1
-// IGI: the engine's sun shadow (shadow map) for the SPECULAR part only.  The
-// diffuse sun light is drawn unshadowed and shadowed by the post shaders, which
-// only know the diffuse irradiance; a sun highlight drawn unshadowed stayed
-// visible in the shade (glints on the ground in the shadow of a wall).
-// Set by the fragment shader before the lighting call.
-float igiSpecShadow = 1.0;
+// IGI: the sun's specular highlight is drawn without any shadow; the
+// InteriorGI post shaders shadow it, with the same sun visibility as the
+// diffuse light (shadow map, horizon maps, screen space).  They can only
+// scale a finished pixel, so the shader tells them which share of the
+// pixel's light is the sun highlight: igiSpecShare (0..1, share of the
+// linear luminance), written by the fragment shaders into the normals
+// buffer on every other pixel (checkerboard, see objects.frag).
+vec3 igiSunSpec = vec3(0.0);
+float igiSpecShare = 0.0;
 // IGI: reflectance of the ground for outdoor ambient light
 #define IGI_GROUND_ALBEDO 0.2
 // IGI: 1 = _spec maps are in the OpenMW/Morrowind format (RGB specular colour,
@@ -591,10 +594,6 @@ vec3 perLightPBR(float alpha, vec3 diffuseColor, vec3 diffuseVertexColor, vec3 a
     
     vec3 diff = diffuseColor * lambert  * (lightColor * shadowing) * (1.0 - fresnel) * (1.0 - metallicity);
     vec3 spec = vec3(1.0)    * specular * (lightColor * shadowing) * fresnel;
-#if IGI_PHYSICAL_FALLOFF
-    if (radius < 0.0)
-        spec *= igiSpecShadow;   // the sun: its shadow map, see igiSpecShadow
-#endif
     // the specular term was already divided by pi in the BRDF function (distGGX specifically)
     // likewise, metallicity was taken into account when calculating the f0 component for specularity
     
@@ -636,6 +635,10 @@ vec3 perLightPBR(float alpha, vec3 diffuseColor, vec3 diffuseVertexColor, vec3 a
     // now apply lighting
     light += diff;
     light += spec;
+#if IGI_PHYSICAL_FALLOFF
+    if (radius < 0.0)
+        igiSunSpec += spec;   // the sun's highlight, see igiSpecShare
+#endif
 #else
     float lambert = baseIncidence * falloff;
     light += diffuseColor * lambert * (lightColor * shadowing);
@@ -822,6 +825,7 @@ vec3 doLightingPBR(float alpha, vec3 diffuseColor, vec3 diffuseVertexColor, vec3
     vec3 shadowing = vec3(_shadowing);
     //shadowing.r = pow(shadowing.r, 0.7);
     vec3 light = vec3(0.0);
+    igiSunSpec = vec3(0.0);
     
     light += perLightPBR(alpha, diffuseColor, diffuseVertexColor, ambientColor, shadowing, normal, viewDir, normalize(lcalcPosition(0)), 1.0, -1.0, IGI_SUN_FALLOFF, 1.0, 1.0, vec3(0.0), sunColor, metallicity, roughness, ao, f0, f90, indoors, ambientBias);
     light += diffuseColor * emissiveColor;
@@ -897,6 +901,10 @@ vec3 doLightingPBR(float alpha, vec3 diffuseColor, vec3 diffuseVertexColor, vec3
     light += perAmbientPBR(diffuseColor, ambientColor, ambientBias, ambientAdjust, ao, metallicity, roughness, normal, viewDir, f0, f90, sunColor, sunUp, indoors);
 #if IGI_PHYSICAL_FALLOFF
     light += diffuseColor * diffuseVertexColor * negLight;
+    {
+        const vec3 lw = vec3(0.2126, 0.7152, 0.0722);
+        igiSpecShare = clamp(dot(max(igiSunSpec, vec3(0.0)), lw) / max(dot(max(light, vec3(0.0)), lw), 1e-6), 0.0, 1.0);
+    }
 #endif
     
     return to_srgb(light);

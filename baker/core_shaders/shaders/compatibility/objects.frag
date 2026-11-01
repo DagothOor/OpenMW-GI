@@ -224,19 +224,6 @@ vec2 screenCoords = gl_FragCoord.xy / screenRes;
     // it, the shadow goes to the post shaders in the length of the normal.
     // The engine's hard shadow edge would otherwise stay in the picture.
     float igiShadow = shadowing;
-#ifdef IGI_PHYSICAL_FALLOFF
-    // Sun highlight: shadowed by the engine's shadow map only.  Beyond the
-    // map (0.8 .. 0.9 of its distance, the same band where the post shaders
-    // hand the sun shadow over to the horizon maps) the post shaders shadow
-    // the sunlight with data the engine does not have; they can only scale
-    // the whole colour, so a highlight drawn here would stay in their
-    // shadows as a pale glare.  It is faded out there instead.
-    float igiSpecFar = 1.0;
-#if SHADOWS
-    igiSpecFar = 1.0 - smoothstep(0.8 * maximumShadowMapDistance, 0.9 * maximumShadowMapDistance, length(passViewPos));
-#endif
-    igiSpecShadow = igiShadow * igiSpecFar;
-#endif
 #if IGI_SUN_SHADOW_IN_POST
     shadowing = 1.0;
 #endif
@@ -315,14 +302,18 @@ vec2 screenCoords = gl_FragCoord.xy / screenRes;
 #endif
 
 #if !defined(FORCE_OPAQUE) && !@disableNormals
-    // IGI: the length of the normal carries the sun shadow for the InteriorGI
-    // post shaders: |n| = 0.5 + 0.5 * shadowing (1 = lit); leaves
-    // (alpha-tested surfaces, 519 = GL_ALWAYS = no alpha test) get
-    // |n| = 0.22 + 0.2 * shadowing, so the post shaders can tell them apart
+    // IGI: the length of the normal carries one number v for the InteriorGI
+    // post shaders: |n| = 0.5 + 0.5 v; leaves (alpha-tested surfaces, 519 =
+    // GL_ALWAYS = no alpha test) |n| = 0.22 + 0.2 v, so the post shaders can
+    // tell them apart.  Checkerboard: v = the engine's sun shadow (1 = lit) on
+    // pixels with x + y even, the share of the sun highlight in the pixel's
+    // light (igiSpecShare) on odd ones; the post shaders take the missing one
+    // from the 4 neighbours.  The direction of the normal stays exact.
+    float igiV = mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) < 0.5 ? clamp(igiShadow, 0.0, 1.0) : igiSpecShare;
 #if @alphaFunc != 519
-    gl_FragData[1].xyz = viewNormal * (0.11 + 0.1 * clamp(igiShadow, 0.0, 1.0)) + 0.5;
+    gl_FragData[1].xyz = viewNormal * (0.11 + 0.1 * igiV) + 0.5;
 #else
-    gl_FragData[1].xyz = viewNormal * (0.25 + 0.25 * clamp(igiShadow, 0.0, 1.0)) + 0.5;
+    gl_FragData[1].xyz = viewNormal * (0.25 + 0.25 * igiV) + 0.5;
 #endif
 #endif
 

@@ -734,6 +734,45 @@ fragment main(rt1=@CMRT@) {
         return hits > 0.5 ? (sumT / hits) : maxLen;
     }
 
+    // The core shaders write one number v into the length of the normal
+    // (|n| = 0.5 + 0.5 v, leaves 0.22 + 0.2 v), in a checkerboard: on pixels
+    // with x + y even v = the engine's sun shadow S (1 = lit), on odd ones the
+    // share of the sun highlight in the pixel's light (objects.frag).  The
+    // direction of the normal is exact everywhere.
+    float igiOdd(vec2 uv)
+    {
+        vec2 p = floor(uv * omw.resolution);
+        return mod(p.x + p.y, 2.0);
+    }
+
+    float igiValue(float nl)
+    {
+        return nl < 0.46 ? clamp((nl - 0.22) / 0.2, 0.0, 1.0) : clamp(2.0 * nl - 1.0, 0.0, 1.0);
+    }
+
+    // The number of the other kind at uv: mean of the 4 direct neighbours
+    // (they all carry the other kind) on the same surface (same depth, leaf
+    // or not); -1 if none.
+    float igiOther(vec2 uv, float zc, bool leaf)
+    {
+        vec2 px = omw.rcpResolution;
+        float acc = 0.0;
+        float ws = 0.0;
+        for (int k = 0; k < 4; ++k)
+        {
+            vec2 o = k < 2 ? vec2(float(k) * 2.0 - 1.0, 0.0) : vec2(0.0, float(k) * 2.0 - 5.0);
+            vec2 u = uv + o * px;
+            float l = length(omw_GetNormalsWorldSpace(u));
+            if (l < 0.05 || (l < 0.46) != leaf)
+                continue;
+            float z = omw_GetLinearDepth(u);
+            float w = max(1.0 - abs(z - zc) / (0.01 * zc + 2.0), 0.0);
+            acc += w * igiValue(l);
+            ws += w;
+        }
+        return ws > 1e-4 ? acc / ws : -1.0;
+    }
+
     // The engine's sun shadow is read from a shadow map whose texels grow
     // with the distance from the camera, so its edges are jagged and blocky.
     // Here it is averaged over a small disc ON THE SURFACE around the point
@@ -764,6 +803,12 @@ fragment main(rt1=@CMRT@) {
             if (c.w <= 0.0)
                 continue;
             vec2 uv = c.xy / c.w * 0.5 + 0.5;
+            // the shadow is stored on even pixels only (checkerboard): use
+            // the even pixel next to the tap
+            vec2 pp = floor(uv * omw.resolution);
+            if (mod(pp.x + pp.y, 2.0) > 0.5)
+                pp.x += fract(uv.x * omw.resolution.x) < 0.5 ? -1.0 : 1.0;
+            uv = (pp + 0.5) * omw.rcpResolution;
             if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
                 continue;
             vec3 Nq = omw_GetNormalsWorldSpace(uv);
@@ -835,10 +880,14 @@ fragment main(rt1=@CMRT@) {
         if (nl < 0.05)
             return;
         vec3 N = Nraw / nl;
-        // engine sun shadow, stored by the core shaders in the normal length:
-        // 0.5 + 0.5 S for solid surfaces, 0.22 + 0.2 S for leaves
+        // engine sun shadow S and share of the sun highlight, stored by the
+        // core shaders in the normal length, alternating (see igiOdd)
         bool leaf = nl < 0.46;
-        float S = leaf ? clamp((nl - 0.22) / 0.2, 0.0, 1.0) : clamp(2.0 * nl - 1.0, 0.0, 1.0);
+        float vOwn = igiValue(nl);
+        float vOther = igiOther(omw_TexCoord, omw_GetLinearDepth(omw_TexCoord), leaf);
+        bool oddPx = igiOdd(omw_TexCoord) > 0.5;
+        float S = oddPx ? (vOther >= 0.0 ? vOther : 1.0) : vOwn;
+        float specShare = oddPx ? vOwn : max(vOther, 0.0);
         vec3 P = omw_GetWorldPosFromUV(omw_TexCoord);
         vec2 cm = cmaskFiltered(omw_TexCoord);   // x: sun, y: lamps (screen space shadows)
         bool outside = !GLOBAL && (any(lessThan(P.xy, GRID_ORIGIN.xy)) || any(greaterThan(P.xy, GRID_ORIGIN.xy + (GRID_DIMS.xy - 1.0) * GRID_SPACING)));
@@ -987,9 +1036,9 @@ fragment main(rt1=@CMRT@) {
             // distance) one fades into the other.  They are never laid over
             // each other: near, the shadow map has every shadow the bake has
             // and more detail; far, the shadow map has nothing.  Both give
-            // visibility 0 in a full shadow, and the core shaders fade the sun
-            // highlight out over the same band (objects/terrain/groundcover
-            // .frag, igiSpecFar), so a shadow is equally dark on both sides.
+            // visibility 0 in a full shadow, and the sun highlight is shadowed
+            // here with the same visibility (specShare, end of main), so a
+            // shadow is equally dark on both sides.
             float wf = smoothstep(0.8 * uShadowDistance, 0.9 * uShadowDistance, length(P - omw.eyePos.xyz));
             float Smap = wf < 1.0 ? softSunShadow(P, N, S, rnd, max(Rpen, 0.0)) : 1.0;   // Rpen not found: no widening
             float Sfar = dvis;   // no horizon data here: the probes' sun visibility
@@ -1092,8 +1141,8 @@ fragment main(rt1=@CMRT@) {
                        + moonCol * (wM * cM * vM + wS * cS * vS) + lampsPhys;
             E = mix(Emoon, E, day);
         }
-        vec3 factor = pow(clamp(E / lEng, 0.0, 16.0), vec3(1.0 / 2.2));
-        factor = mix(vec3(1.0), factor, uStrength);
+        vec3 ratio = mix(vec3(1.0), clamp(E / lEng, 0.0, 16.0), uStrength);
+        vec3 factor = pow(ratio, vec3(1.0 / 2.2));
         if (uDebug > 0.5)
         {
             if (uDebug > 9.5)
@@ -1105,7 +1154,10 @@ fragment main(rt1=@CMRT@) {
                 return;
             }
             if (uDebug > 8.5)
+            {
                 factor = vec3(1.0);   // 9: the engine's lighting alone
+                ratio = vec3(1.0);
+            }
             else
             {
                 vec3 dbgC = vec3(0.0);
@@ -1163,7 +1215,21 @@ fragment main(rt1=@CMRT@) {
         }
         // debug view of the baked sun shadow (uHorizonShadows = 3): grey =
         // baked visibility of the sun, red = no baked data at this place
-        omw_FragColor.rgb = mix(lit * factor, (omw.fogColor.rgb * IGI_HEADROOM), fog) + vec3((fract(52.9829189 * fract(dot(gl_FragCoord.xy + 5.588238 * mod(floor(omw.simulationTime * 60.0), 64.0), vec2(0.06711056, 0.00583715)))) + fract(52.9829189 * fract(dot(gl_FragCoord.yx + 5.588238 * mod(floor(omw.simulationTime * 60.0), 64.0), vec2(0.06711056, 0.00583715)))) - 1.0) / 255.0);  // dither, new pattern every frame
+        // The core shaders draw the sun highlight without any shadow and tell
+        // its share of the pixel's light (specShare).  The pixel is split in
+        // linear light: the highlight part gets the sun's visibility Sphys (all
+        // shadows joined: shadow map, horizon maps, screen space), the rest the
+        // factor of the diffuse light.  Colour of the highlight: the sun's.
+        // At night the engine's "sun" is not where the moons are: its
+        // highlight is treated like its diffuse light, as before.
+        vec3 litLin = pow(max(lit, vec3(0.0)), vec3(2.2));
+        vec3 hueS = sunEng / max(dot(sunEng, LW), 1e-5);
+        vec3 specLin = min(specShare * dot(litLin, LW) * hueS, litLin);
+        vec3 specMul = mix(ratio, vec3(mix(1.0, Sphys, uStrength)), day);
+        if (uDebug > 8.5)
+            specMul = vec3(1.0);
+        vec3 outc = pow(max((litLin - specLin) * ratio + specLin * specMul, vec3(0.0)), vec3(1.0 / 2.2));
+        omw_FragColor.rgb = mix(outc, (omw.fogColor.rgb * IGI_HEADROOM), fog) + vec3((fract(52.9829189 * fract(dot(gl_FragCoord.xy + 5.588238 * mod(floor(omw.simulationTime * 60.0), 64.0), vec2(0.06711056, 0.00583715)))) + fract(52.9829189 * fract(dot(gl_FragCoord.yx + 5.588238 * mod(floor(omw.simulationTime * 60.0), 64.0), vec2(0.06711056, 0.00583715)))) - 1.0) / 255.0);  // dither, new pattern every frame
     }
 }
 
