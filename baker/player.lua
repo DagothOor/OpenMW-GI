@@ -54,7 +54,7 @@ I.Settings.registerGroup {
         { key = 'horizon', renderer = 'number', default = 1, name = 'horizonName',
           description = 'horizonDescription', argument = { min = 0, max = 3, integer = true } },
         { key = 'debugView', renderer = 'number', default = 0, name = 'debugViewName',
-          description = 'debugViewDescription', argument = { min = 0, max = 9, integer = true } },
+          description = 'debugViewDescription', argument = { min = 0, max = 10, integer = true } },
     },
 }
 local settings = storage.playerSection('SettingsInteriorGI')
