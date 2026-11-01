@@ -51,11 +51,41 @@ I.Settings.registerGroup {
           description = 'shadowDistanceDescription', argument = { min = 512, max = 32768, integer = true } },
         { key = 'horizon', renderer = 'number', default = 1, name = 'horizonName',
           description = 'horizonDescription', argument = { min = 0, max = 3, integer = true } },
-        { key = 'debugView', renderer = 'number', default = 0, name = 'debugViewName',
-          description = 'debugViewDescription', argument = { min = 0, max = 10, integer = true } },
+        { key = 'ssao', renderer = 'checkbox', default = true, name = 'ssaoName',
+          description = 'ssaoDescription' },
+        { key = 'ssgi', renderer = 'checkbox', default = true, name = 'ssgiName',
+          description = 'ssgiDescription' },
+        { key = 'debugMode', renderer = 'select', default = 'dbgOff', name = 'debugViewName',
+          description = 'debugViewDescription',
+          argument = { l10n = 'InteriorGI', items = {
+              'dbgOff', 'dbgEngine', 'dbgFactor', 'dbgIndirect', 'dbgBounce', 'dbgAO', 'dbgNear',
+              'dbgExtSun', 'dbgExtShadowMap', 'dbgExtScreen', 'dbgExtSky', 'dbgExtProbes', 'dbgExtLamps',
+              'dbgIntLamps', 'dbgIntLamp0', 'dbgIntLamp0Bright', 'dbgIntLamp0Depth', 'dbgIntDirect', 'dbgIntUnbaked' } } },
     },
 }
 local settings = storage.playerSection('SettingsInteriorGI')
+
+-- debug view: list item -> uDebug in exteriors, in interiors (0 = normal
+-- picture where the view does not exist)
+local DEBUG = {
+    dbgOff = { 0, 0 }, dbgEngine = { 9, 9 }, dbgFactor = { 4, 4 }, dbgIndirect = { 10, 10 },
+    dbgBounce = { 5, 5 }, dbgAO = { 11, 11 }, dbgNear = { 12, 12 },
+    dbgExtSun = { 1, 0 }, dbgExtShadowMap = { 2, 0 }, dbgExtScreen = { 3, 0 }, dbgExtSky = { 6, 0 },
+    dbgExtProbes = { 7, 0 }, dbgExtLamps = { 8, 0 },
+    dbgIntLamps = { 0, 1 }, dbgIntLamp0 = { 0, 2 }, dbgIntLamp0Bright = { 0, 3 }, dbgIntLamp0Depth = { 0, 6 },
+    dbgIntDirect = { 0, 7 }, dbgIntUnbaked = { 0, 8 },
+}
+local function debugValue(isExt)
+    local d = DEBUG[settings:get('debugMode') or 'dbgOff'] or DEBUG.dbgOff
+    return isExt and d[1] or d[2]
+end
+local function onOff(key)
+    local v = settings:get(key)
+    if v == nil then
+        v = true
+    end
+    return v and 1 or 0
+end
 
 local current = nil
 local exposure = nil
@@ -170,11 +200,15 @@ local function applySettings()
         pcall(current.setFloat, current, 'uHorizonShadows', settings:get('horizon') or 1)
         pcall(current.setFloat, current, 'uShadowDistance', settings:get('shadowDistance') or 2048)
         pcall(current.setFloat, current, 'uContactLamps', settings:get('contactLamps') or 32)
-        pcall(current.setFloat, current, 'uDebug', settings:get('debugView') or 0)
+        pcall(current.setFloat, current, 'uDebug', debugValue(true))
+        pcall(current.setFloat, current, 'uSSAO', onOff('ssao'))
+        pcall(current.setFloat, current, 'uSSGI', onOff('ssgi'))
     else
         pcall(current.setFloat, current, 'uContactLength', settings:get('contactLamps') or 32)
         pcall(current.setFloat, current, 'uContactThickness', 12)
-        pcall(current.setFloat, current, 'uDebug', settings:get('debugView') or 0)
+        pcall(current.setFloat, current, 'uDebug', debugValue(false))
+        pcall(current.setFloat, current, 'uSSAO', onOff('ssao'))
+        pcall(current.setFloat, current, 'uSSGI', onOff('ssgi'))
     end
 end
 settings:subscribe(async:callback(function() applySettings() end))

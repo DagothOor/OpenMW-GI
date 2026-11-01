@@ -148,10 +148,10 @@ uniform_float uMoonLight {
 uniform_float uDebug {
     default = 0.0;
     min = 0.0;
-    max = 10.0;
+    max = 12.0;
     step = 1.0;
     static = false;
-    description = "Diagnostic view, not for playing (set from the game: Options, Scripts, InteriorGI). 10 = indirect light only (sky with its baked occlusion plus bounced sun and sky light), on white surfaces, through the eye adaptation. 0 = normal. 1 = sun visibility, all shadows joined. 2 = the engine's shadow map alone. 3 = screen space shadow of the sun alone. 4 = factor on the engine lighting (grey = unchanged, white = +2 EV, black = -2 EV). 5 = baked bounced light (sun and sky). 6 = baked sky visibility. 7 = green: baked data here, red: none (open sky model). 8 = lamps, red: removed by their screen space shadows. 9 = the engine's lighting alone, to compare.";
+    description = "Diagnostic view, set from the game (Options, Scripts, InteriorGI, list with names). 0 normal, 1 sun visibility, 2 engine shadow map, 3 screen space sun shadow, 4 factor on the engine light (+-2 EV), 5 baked bounce, 6 baked sky visibility, 7 probe coverage, 8 lamps, 9 engine light only, 10 indirect light only, 11 near field occlusion, 12 near field light.";
 }
 
 uniform_float uStrength {
@@ -175,10 +175,13 @@ render_target @CMRT@ {
     clear_color = vec4(1.0, 1.0, 1.0, 1.0);
 }
 
+@SSGIPASS@
+
 fragment cmask(target=@CMRT@) {
     // Screen space shadows of the sun (x) and of the lamps (y, share of the
-    // lamps' light that reaches the pixel), with jittered step positions;
-    // the main pass filters them (cmaskFiltered).
+    // lamps' light that reaches the pixel), and the distance to the sun's
+    // occluder (z, w = found), with jittered step positions; the main pass
+    // filters them (cmaskFiltered).
 @COMMON@
     void main()
     {
@@ -221,11 +224,14 @@ fragment cmask(target=@CMRT@) {
             lt += li;
             lc += li * contactShadow(P, N, lv / max(d, 1e-3), min(uContactLamps, d - 48.0), rot, jit);
         }
-        omw_FragColor = vec4(sunC, lt > 1e-6 ? lc / lt : 1.0, 1.0, 1.0);
+        // distance to the sun's occluder (for the penumbra width), found in
+        // screen space; w = 1 if found
+        float bd = dot(N, l) > 0.0 ? blockerDistance(P, N, l, 1024.0, jit) : 1024.0;
+        omw_FragColor = vec4(sunC, lt > 1e-6 ? lc / lt : 1.0, min(bd, 1024.0), bd < 1024.0 ? 1.0 : 0.0);
     }
 }
 
-fragment main(rt1=@CMRT@) {
+fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
     // Exterior GI for "@REGION@" (generated, do not edit by hand)
     //
     // The InteriorGI core shaders light a pixel with
@@ -582,7 +588,7 @@ fragment main(rt1=@CMRT@) {
     // Baked sun shadow with a smooth edge.  horizonDist is the distance to
     // the edge, reconstructed from a 16-unit grid; its zero line follows the
     // grid cells in small steps (the "staircase").  The distance is averaged
-    // over a disc of two grid cells on the surface (centre and two rings
+    // over a disc of three grid cells on the surface (centre and three rings
     // of 6 points), which straightens the line - corners get rounded, which is the
     // price - and only then turned into the shadow edge with the physical
     // penumbra width W, so the edge stays as sharp (or soft) as the light
@@ -597,19 +603,21 @@ fragment main(rt1=@CMRT@) {
         if (fc < 0.5)
             return 1.0;
         found = 1.0;
-        float dsum = 2.0 * dc;
-        float wsum = 2.0;
-        // two rings: half a cell and a whole cell (rotated by 30 deg): the
-        // steps of the grid are one cell long, a disc of one cell straightens
-        // them; the outer ring weighs half
-        for (int k = 0; k < 12; ++k)
+        float dsum = dc;
+        float wsum = 1.0;
+        // three rings of 6 points (half, one and one and a half cells,
+        // alternately rotated), Gaussian weights (sigma 0.75 cell): the edge
+        // of a binary grid is a chain of straight pieces between grid points;
+        // averaging the distance over 1.5 cells bends it into a smooth curve
+        // (corners get rounded, the edge is not moved on straight parts)
+        for (int k = 0; k < 18; ++k)
         {
-            float outer = k < 6 ? 0.0 : 1.0;
-            float a = float(k) * 1.0471976 + outer * 0.5235988;
-            float r = (0.5 + 0.5 * outer) * HOR_SPACING;
-            float wk = 1.0 - 0.5 * outer;
+            float ring = floor(float(k) / 6.0);
+            float a = float(k) * 1.0471976 + ring * 0.5235988;
+            float rr = (0.5 + 0.5 * ring) * HOR_SPACING;
+            float wk = exp(-0.5 * (0.5 + 0.5 * ring) * (0.5 + 0.5 * ring) / 0.5625);
             float fk;
-            float dk = horizonDist(P + (t1 * cos(a) + t2 * sin(a)) * r, N, orbit, domeShare, fk);
+            float dk = horizonDist(P + (t1 * cos(a) + t2 * sin(a)) * rr, N, orbit, domeShare, fk);
             if (fk > 0.5)
             {
                 dsum += wk * dk;
@@ -699,7 +707,7 @@ fragment main(rt1=@CMRT@) {
         return vec2(1.0);
     }
 
-    float blockerDistance(vec3 P, vec3 N, vec3 l, float maxLen, float rnd)
+    float blockerDistance(vec3 P, vec3 N, vec3 l, float maxLen, float jit)
     {
         vec3 startW = P + N * 1.0;
         vec3 startV = (omw.viewMatrix * vec4(startW, 1.0)).xyz;
@@ -711,7 +719,7 @@ fragment main(rt1=@CMRT@) {
         float hits = 0.0;
         for (int k = 0; k < 12; ++k)
         {
-            float s = (float(k) + 0.5) / 12.0;
+            float s = (float(k) + jit) / 12.0;   // jittered per pixel, filtered in the main pass
             float u = s * s;
             vec4 clip = clip0 + dClip * u;
             if (clip.w <= 0.0)
@@ -842,11 +850,38 @@ fragment main(rt1=@CMRT@) {
     // averaged, only over pixels at the same depth (no bleeding across
     // silhouettes): the jitter pattern averages out, the teeth too, and no
     // noise is left.  The shadow's shape is not changed beyond 2 pixels.
-    vec2 cmaskFiltered(vec2 uv)
+    vec4 cmaskFiltered(vec2 uv)
     {
         float zc = omw_GetLinearDepth(uv);
         vec2 px = omw.rcpResolution;
         vec2 acc = vec2(0.0);
+        float ws = 0.0;
+        float bsum = 0.0, bw = 0.0;
+        for (int y = -2; y <= 2; ++y)
+        {
+            for (int x = -2; x <= 2; ++x)
+            {
+                vec2 u = uv + vec2(float(x), float(y)) * px;
+                float z = omw_GetLinearDepth(u);
+                float w = max(1.0 - abs(z - zc) / (0.01 * zc + 2.0), 0.0);
+                vec4 c = omw_Texture2D(@CMRT@, u);
+                acc += w * c.rg;
+                ws += w;
+                bsum += w * c.w * c.z;   // occluder distance: mean over the taps that found one
+                bw += w * c.w;
+            }
+        }
+        if (ws <= 1e-4)
+            return vec4(1.0, 1.0, 0.0, 0.0);
+        return vec4(acc / ws, bw > 1e-4 ? bsum / bw : 0.0, bw / ws);
+    }
+
+    // near field light (ssgi pass), filtered like the mask: rgb irradiance, a occlusion
+    vec4 giFiltered(vec2 uv)
+    {
+        float zc = omw_GetLinearDepth(uv);
+        vec2 px = omw.rcpResolution;
+        vec4 acc = vec4(0.0);
         float ws = 0.0;
         for (int y = -2; y <= 2; ++y)
         {
@@ -855,17 +890,17 @@ fragment main(rt1=@CMRT@) {
                 vec2 u = uv + vec2(float(x), float(y)) * px;
                 float z = omw_GetLinearDepth(u);
                 float w = max(1.0 - abs(z - zc) / (0.01 * zc + 2.0), 0.0);
-                acc += w * omw_Texture2D(@CMRT@, u).rg;
+                acc += w * omw_Texture2D(@CMRT@_gi, u);
                 ws += w;
             }
         }
-        return ws > 1e-4 ? acc / ws : vec2(1.0);
+        return ws > 1e-4 ? acc / ws : vec4(0.0, 0.0, 0.0, 1.0);
     }
 
     void main()
     {
         vec4 scene = omw_GetLastShader(omw_TexCoord);
-        omw_FragColor = scene;
+        omw_FragColor = vec4(scene.rgb, 0.0);   // a = view depth of a finished pixel (ssgi), 0 = none
 #if !OMW_NORMALS
         return;
 #endif
@@ -889,7 +924,8 @@ fragment main(rt1=@CMRT@) {
         float S = oddPx ? (vOther >= 0.0 ? vOther : 1.0) : vOwn;
         float specShare = oddPx ? vOwn : max(vOther, 0.0);
         vec3 P = omw_GetWorldPosFromUV(omw_TexCoord);
-        vec2 cm = cmaskFiltered(omw_TexCoord);   // x: sun, y: lamps (screen space shadows)
+        vec4 cm = cmaskFiltered(omw_TexCoord);   // x: sun, y: lamps (screen space shadows), z: occluder distance, w: found
+        vec4 gi = giFiltered(omw_TexCoord);      // near field: rgb light, a occlusion
         bool outside = !GLOBAL && (any(lessThan(P.xy, GRID_ORIGIN.xy)) || any(greaterThan(P.xy, GRID_ORIGIN.xy + (GRID_DIMS.xy - 1.0) * GRID_SPACING)));
 
         float fog = omw_EstimateFogCoverageFromUV(omw_TexCoord);
@@ -994,12 +1030,16 @@ fragment main(rt1=@CMRT@) {
         // penumbra: angular radius of the sun (clear 0.27 deg, haze up to 2.5
         // deg) times the distance to the occluder found in screen space
         float halfAngle = mix(0.0436, 0.00465, clearSky);
-        float Rpen = -1.0;   // not known
+        // Occluder distance: found in screen space (mask pass, filtered),
+        // else the typical one: median distance from a shadowed point to what
+        // shades it, measured on Caldera (40000 points on the town's
+        // surfaces, 17 sun positions): 176 units (quartiles 48 and 464).
+        // Most visible shadows are not at the foot of their object, and an
+        // occluder outside the view is not found on the screen.
+        const float D_TYPICAL = 176.0;
+        float Rpen = -1.0;
         if (!nightOnly && !leaf && cs > 0.0)
-        {
-            float bd = blockerDistance(P, N, l, 1024.0, rnd);
-            Rpen = bd < 1024.0 ? halfAngle * bd : -1.0;
-        }
+            Rpen = halfAngle * (cm.w > 0.25 ? cm.z : D_TYPICAL);
         if (!nightOnly && !outside && (cs > 0.0 || leaf) && uHorizonShadows > 1.5)
             Sh = horizonShadow(P, N, orbit, horSpread, horDome, Rpen, hFound);
 
@@ -1091,7 +1131,9 @@ fragment main(rt1=@CMRT@) {
         // bsun is light the sun puts on OTHER surfaces that reaches this point:
         // the shadow at this point (Sphys) must not remove it, in a shadow it
         // is the only sunlight there is (design doc 3.4)
-        vec3 E = Asky * (vsky + bsky) + sun * (bsun + csE * Sphys) + lampsPhys;
+        // near field (ssgi pass): the share of the hemisphere covered by
+        // nearby surfaces loses its baked indirect light and gets theirs
+        vec3 E = (Asky * (vsky + bsky) + sun * bsun) * gi.a + gi.rgb + sun * csE * Sphys + lampsPhys;
 
         // Night: the engine still lights the scene with its "sun", running back
         // along the sun's arc, wherever the moons are and even with no moon in
@@ -1137,7 +1179,7 @@ fragment main(rt1=@CMRT@) {
                 cS = (cS + tl * max(-dot(N, dS), 0.0)) / (1.0 + tl);
             }
             vec3 moonCol = sunEng * uMoonLight;
-            vec3 Emoon = Asky * (vsky + bsky) + moonCol * (bsun * (wM + wS))
+            vec3 Emoon = (Asky * (vsky + bsky) + moonCol * (bsun * (wM + wS))) * gi.a + gi.rgb
                        + moonCol * (wM * cM * vM + wS * cS * vS) + lampsPhys;
             E = mix(Emoon, E, day);
         }
@@ -1145,6 +1187,11 @@ fragment main(rt1=@CMRT@) {
         vec3 factor = pow(ratio, vec3(1.0 / 2.2));
         if (uDebug > 0.5)
         {
+            if (uDebug > 10.5)
+            {   // 11: near field occlusion (white = open), 12: near field light
+                omw_FragColor.rgb = (uDebug < 11.5 ? vec3(gi.a) : pow(max(gi.rgb, vec3(0.0)), vec3(1.0 / 2.2))) * IGI_HEADROOM;
+                return;
+            }
             if (uDebug > 9.5)
             {   // 10: indirect light only: sky light with its baked occlusion
                 // plus bounced sun and sky light, as lighting on white
@@ -1230,6 +1277,7 @@ fragment main(rt1=@CMRT@) {
             specMul = vec3(1.0);
         vec3 outc = pow(max((litLin - specLin) * ratio + specLin * specMul, vec3(0.0)), vec3(1.0 / 2.2));
         omw_FragColor.rgb = mix(outc, (omw.fogColor.rgb * IGI_HEADROOM), fog) + vec3((fract(52.9829189 * fract(dot(gl_FragCoord.xy + 5.588238 * mod(floor(omw.simulationTime * 60.0), 64.0), vec2(0.06711056, 0.00583715)))) + fract(52.9829189 * fract(dot(gl_FragCoord.yx + 5.588238 * mod(floor(omw.simulationTime * 60.0), 64.0), vec2(0.06711056, 0.00583715)))) - 1.0) / 255.0);  // dither, new pattern every frame
+        omw_FragColor.a = -(omw.viewMatrix * vec4(P, 1.0)).z;
     }
 }
 
@@ -1237,7 +1285,7 @@ technique {
     description = "Baked exterior lighting (sky visibility and bounces): @REGION@";
     author = "InteriorGI";
     version = "@VERSION@";
-    passes = cmask, main;
+    passes = cmask, ssgi, main, out;
     pass_normals = true;
     pass_lights = true;
     dynamic = true;

@@ -30,10 +30,10 @@ uniform_float uContactThickness {
 uniform_float uDebug {
     default = 0.0;
     min = 0.0;
-    max = 10.0;
+    max = 12.0;
     step = 1.0;
     static = false;
-    description = "Diagnostic view, not for playing. 10 = indirect light only (baked bounce with its occlusion), on white surfaces, through the eye adaptation. 9 = the engine's lighting alone (no baked light), to compare. 0 = normal. 1 = baked lamp light with shadows (dMap). 2 = visibility of lamp 0 (white lit, black shadowed). 3 = brightness baked into lamp 0. 4 = final factor E/lEng (grey = unchanged, white = +2 EV, black = -2 EV). 5 = baked bounced light. 6 = depth of lamp 0's shadow map along this direction (black = nothing hit within 500 units). 7 = baked shadow ratio from the probes. 8 = red = light not marked baked, green = its brightness.";
+    description = "Diagnostic view, set from the game (Options, Scripts, InteriorGI, list with names). 0 normal, 1 baked lamp light with shadows, 2 visibility of lamp 0, 3 brightness of lamp 0, 4 factor on the engine light (+-2 EV), 5 baked bounce, 6 shadow map depth of lamp 0, 7 baked direct share, 8 lights not known at bake time, 9 engine light only, 10 indirect light only, 11 near field occlusion, 12 near field light.";
 }
 
 uniform_float uStrength {
@@ -57,6 +57,8 @@ render_target @CMRT@ {
     mag_filter = nearest;
     clear_color = vec4(1.0, 1.0, 1.0, 1.0);
 }
+
+@SSGIPASS@
 
 fragment cmask(target=@CMRT@, rt1=@RT@) {
     // Screen space shadows, step positions jittered per pixel; the main pass
@@ -118,7 +120,7 @@ fragment cmask(target=@CMRT@, rt1=@RT@) {
     }
 }
 
-fragment main(rt1=@RT@, rt2=@CMRT@) {
+fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
     // Interior GI for "@CELL@" (generated, do not edit by hand)
     //
     // The InteriorGI core shaders draw  pixel = (albedo * L_eng)^(1/2.2)
@@ -263,25 +265,28 @@ fragment main(rt1=@RT@, rt2=@CMRT@) {
         vec2 o = v.xy / (abs(v.x) + abs(v.y) + abs(v.z));
         if (v.z < 0.0)
             o = (1.0 - abs(o.yx)) * vec2(o.x >= 0.0 ? 1.0 : -1.0, o.y >= 0.0 ? 1.0 : -1.0);
-        // Nine texels with a tent weight, not four.  One texel of a 16x16 map
-        // covers 11 degrees, so a chair's silhouette is a stack of those blocks
-        // and the corners of the stack are what reads as angular.  A 3x3 tent
-        // spreads the comparison over more than a texel in every direction and
-        // rounds them off.  The stored depth is never filtered, only compared,
-        // so no value is invented that was not baked.
-        vec2 p = (o * 0.5 + 0.5) * SH_RES;
-        vec2 b = floor(p);
+        // Bilinear comparison: the depth test is made per texel and the
+        // results of the 4 texels around the point are blended by where the
+        // point lies between them.  Fixed per-texel weights (the earlier 3x3
+        // tent around floor(p)) changed only when the point crossed a texel,
+        // so a silhouette came out as a chain of texel-sized steps; blended
+        // by the position it moves smoothly.  Done at 4 points half a texel
+        // apart, which widens the blend to 2 texels (no visible texel grid).
+        // The stored depth itself is never filtered, only compared.
+        vec2 p = (o * 0.5 + 0.5) * SH_RES - 0.5;
         float lit = 0.0;
-        float wsum = 0.0;
-        for (int j = 0; j < 9; ++j)
+        for (int j = 0; j < 4; ++j)
         {
-            vec2 d = vec2(float(j - (j / 3) * 3), float(j / 3)) - 1.0;
-            float w = (1.0 - 0.35 * abs(d.x)) * (1.0 - 0.35 * abs(d.y));
-            float z = shadowTexel(tile, ch, clamp(b + d, vec2(0.0), vec2(SH_RES - 1.0)));
-            lit += (dt <= z ? 1.0 : 0.0) * w;
-            wsum += w;
+            vec2 q = p + vec2(float(j - (j / 2) * 2), float(j / 2)) - 0.5;
+            vec2 b = floor(q);
+            vec2 f = q - b;
+            float c00 = dt <= shadowTexel(tile, ch, clamp(b, vec2(0.0), vec2(SH_RES - 1.0))) ? 1.0 : 0.0;
+            float c10 = dt <= shadowTexel(tile, ch, clamp(b + vec2(1.0, 0.0), vec2(0.0), vec2(SH_RES - 1.0))) ? 1.0 : 0.0;
+            float c01 = dt <= shadowTexel(tile, ch, clamp(b + vec2(0.0, 1.0), vec2(0.0), vec2(SH_RES - 1.0))) ? 1.0 : 0.0;
+            float c11 = dt <= shadowTexel(tile, ch, clamp(b + vec2(1.0, 1.0), vec2(0.0), vec2(SH_RES - 1.0))) ? 1.0 : 0.0;
+            lit += mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
         }
-        return lit / max(wsum, 1e-4);
+        return 0.25 * lit;
     }
 
     // Fraction of the lamp visible from P.  The lamp is a sphere of radius
@@ -361,14 +366,26 @@ fragment main(rt1=@RT@, rt2=@CMRT@) {
         return lit / 8.0;
     }
 
-    // cheap 1-tap version for lamps whose light here is weak
+    // cheaper version for lamps whose light here is weak: one bilinear
+    // comparison (4 texels) instead of a nearest lookup (blocky edges)
     float lampVisibilityHard(float slot, vec3 lp, vec3 P, vec3 N)
     {
         vec4 sl = shadowLookup(lp, P, N);
         float ti = floor(slot / 4.0 + 0.001);
         float ch = slot - ti * 4.0;
         vec2 tile = vec2(ti - floor(ti / SH_COLS) * SH_COLS, floor(ti / SH_COLS));
-        return sl.w <= shadowDepth(sl.xyz, tile, ch) ? 1.0 : 0.0;
+        vec3 v = sl.xyz;
+        vec2 o = v.xy / (abs(v.x) + abs(v.y) + abs(v.z));
+        if (v.z < 0.0)
+            o = (1.0 - abs(o.yx)) * vec2(o.x >= 0.0 ? 1.0 : -1.0, o.y >= 0.0 ? 1.0 : -1.0);
+        vec2 q = (o * 0.5 + 0.5) * SH_RES - 0.5;
+        vec2 b = floor(q);
+        vec2 f = q - b;
+        float c00 = sl.w <= shadowTexel(tile, ch, clamp(b, vec2(0.0), vec2(SH_RES - 1.0))) ? 1.0 : 0.0;
+        float c10 = sl.w <= shadowTexel(tile, ch, clamp(b + vec2(1.0, 0.0), vec2(0.0), vec2(SH_RES - 1.0))) ? 1.0 : 0.0;
+        float c01 = sl.w <= shadowTexel(tile, ch, clamp(b + vec2(0.0, 1.0), vec2(0.0), vec2(SH_RES - 1.0))) ? 1.0 : 0.0;
+        float c11 = sl.w <= shadowTexel(tile, ch, clamp(b + vec2(1.0, 1.0), vec2(0.0), vec2(SH_RES - 1.0))) ? 1.0 : 0.0;
+        return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
     }
 
     // Screen space shadow: march from P towards the light over CONTACT_LEN
@@ -517,10 +534,31 @@ fragment main(rt1=@RT@, rt2=@CMRT@) {
         return ws > 1e-4 ? acc / ws : vec2(1.0);
     }
 
+    // near field light (ssgi pass), filtered like the mask: rgb irradiance, a occlusion
+    vec4 giFiltered(vec2 uv)
+    {
+        float zc = omw_GetLinearDepth(uv);
+        vec2 px = omw.rcpResolution;
+        vec4 acc = vec4(0.0);
+        float ws = 0.0;
+        for (int y = -2; y <= 2; ++y)
+        {
+            for (int x = -2; x <= 2; ++x)
+            {
+                vec2 u = uv + vec2(float(x), float(y)) * px;
+                float z = omw_GetLinearDepth(u);
+                float w = max(1.0 - abs(z - zc) / (0.01 * zc + 2.0), 0.0);
+                acc += w * omw_Texture2D(@CMRT@_gi, u);
+                ws += w;
+            }
+        }
+        return ws > 1e-4 ? acc / ws : vec4(0.0, 0.0, 0.0, 1.0);
+    }
+
     void main()
     {
         vec4 scene = omw_GetLastShader(omw_TexCoord);
-        omw_FragColor = scene;
+        omw_FragColor = vec4(scene.rgb, 0.0);   // a = view depth of a finished pixel (ssgi), 0 = none
 #if !OMW_NORMALS
         return;  // no normals buffer: leave the frame untouched
 #endif
@@ -532,6 +570,7 @@ fragment main(rt1=@RT@, rt2=@CMRT@) {
         N = normalize(N);
         vec3 P = omw_GetWorldPosFromUV(omw_TexCoord);
         vec2 cm = cmaskFiltered(omw_TexCoord);   // x: lights not baked, y: baked lamps (screen space shadows)
+        vec4 gi = giFiltered(omw_TexCoord);      // near field: rgb light, a occlusion
 
         float fog = omw_EstimateFogCoverageFromUV(omw_TexCoord);
         if (fog > 0.98)
@@ -614,11 +653,19 @@ fragment main(rt1=@RT@, rt2=@CMRT@) {
         // it is only in L_eng, so dividing by L_eng removes it.  Rooms lit
         // only by it are dark; the eye adaptation and the interior colour
         // grade set brightness and legibility.
-        vec3 E = (dMap + dPhys + eInd) * exp2(uExposure);
+        // near field (ssgi pass): the share of the hemisphere covered by
+        // nearby surfaces loses its baked indirect light and gets theirs
+        // (taken from the finished frame, exposure already in it)
+        vec3 E = (dMap + dPhys + eInd * gi.a) * exp2(uExposure) + gi.rgb;
         // At most 4 EV of brightening: the frame is 8 bit, a dark pixel
         // brightened more turns into steps and noise.
         vec3 factor = pow(clamp(E / lEng, 0.0, 16.0), vec3(1.0 / 2.2));
         factor = mix(vec3(1.0), factor, uStrength);
+        if (uDebug > 10.5)
+        {   // 11: near field occlusion (white = open), 12: near field light
+            omw_FragColor.rgb = (uDebug < 11.5 ? vec3(gi.a) : pow(max(gi.rgb, vec3(0.0)), vec3(1.0 / 2.2))) * IGI_HEADROOM;
+            return;
+        }
         if (uDebug > 9.5)
         {   // 10: indirect light only (bounce with its occlusion), as lighting on white surfaces, in linear light; the eye
             // adaptation then sets its brightness like for a normal frame
@@ -681,6 +728,7 @@ fragment main(rt1=@RT@, rt2=@CMRT@) {
 
         vec3 outc = lit * factor;
         omw_FragColor.rgb = mix(outc, (omw.fogColor.rgb * IGI_HEADROOM), fog) + vec3((fract(52.9829189 * fract(dot(gl_FragCoord.xy + 5.588238 * mod(floor(omw.simulationTime * 60.0), 64.0), vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0);  // dither: no 8-bit bands after brightening; new pattern every frame
+        omw_FragColor.a = -(omw.viewMatrix * vec4(P, 1.0)).z;
     }
 }
 
@@ -688,7 +736,7 @@ technique {
     description = "Baked physical interior lighting: @CELL@";
     author = "InteriorGI";
     version = "0.6";
-    passes = flick, cmask, main;
+    passes = flick, cmask, ssgi, main, out;
     pass_normals = true;
     pass_lights = true;
     dynamic = true;

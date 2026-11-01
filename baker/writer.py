@@ -175,6 +175,8 @@ def shader_name(cell_name):
 # --------------------------------------------------------------------------
 SHADER_TEMPLATE = open(os.path.join(HERE, "shader_template.omwfx"), encoding="utf-8").read()
 FLICKER_PASS = open(os.path.join(HERE, "flicker_pass.omwfx"), encoding="utf-8").read()
+# near field indirect light (ssgi + out passes), shared by both templates
+SSGI_PASS = open(os.path.join(HERE, "ssgi_pass.omwfx"), encoding="utf-8").read()
 FLICKER_TEMPLATE = open(os.path.join(HERE, "flicker_template.omwfx"), encoding="utf-8").read()
 FLICKER_SHADER = "igi_flicker"
 
@@ -610,6 +612,7 @@ def expand_ext(template, rt_name):
     between @@COMMON_BEGIN and @@COMMON_END of the main pass (constants and
     functions) is copied into the mask pass (@COMMON@; OMWFX compiles every
     pass on its own), @CMRT@ = the mask's render target, unique per shader."""
+    template = template.replace("@SSGIPASS@", SSGI_PASS)
     a = template.index("    // @@COMMON_BEGIN")
     b = template.index("    // @@COMMON_END")
     common = template[template.index("\n", a) + 1:b]

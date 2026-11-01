@@ -1,0 +1,161 @@
+uniform_float uSSAO {
+    default = 1.0;
+    min = 0.0;
+    max = 1.0;
+    step = 1.0;
+    static = false;
+    description = "Screen space ambient occlusion of the baked indirect light, only at scales below the probe spacing (set from the game: Options, Scripts, InteriorGI).";
+}
+
+uniform_float uSSGI {
+    default = 1.0;
+    min = 0.0;
+    max = 1.0;
+    step = 1.0;
+    static = false;
+    description = "Screen space indirect light from nearby surfaces, only at scales below the probe spacing (set from the game: Options, Scripts, InteriorGI).";
+}
+
+// near field indirect light: rgb = irradiance from nearby surfaces, a = share
+// of the hemisphere not covered by them (ambient occlusion)
+render_target @CMRT@_gi {
+    width_ratio = 1.0;
+    height_ratio = 1.0;
+    internal_format = rgba16f;
+    source_type = float;
+    source_format = rgba;
+    min_filter = nearest;
+    mag_filter = nearest;
+    clear_color = vec4(0.0, 0.0, 0.0, 1.0);
+}
+
+// the finished frame of the main pass, kept until the next frame: the light
+// that nearby surfaces send (rgb as on screen, a = view depth, 0 = none)
+render_target @CMRT@_fin {
+    width_ratio = 1.0;
+    height_ratio = 1.0;
+    internal_format = rgba16f;
+    source_type = float;
+    source_format = rgba;
+    min_filter = nearest;
+    mag_filter = nearest;
+    clear_color = vec4(0.0, 0.0, 0.0, 0.0);
+}
+
+fragment ssgi(target=@CMRT@_gi, rt1=@CMRT@_fin) {
+    // Near field indirect light (horizon based, Mayaux 2018 / Jimenez 2016).
+    // The baked probes hold the light from everything around, but only at the
+    // probe spacing: a corner, a crate on the floor, a character are below
+    // it.  Within half the probe spacing this pass looks along 4 directions
+    // on the screen for the surfaces that rise above the pixel's tangent
+    // plane.  Light from a surface element at elevation e (from the tangent
+    // plane) is a share sin^2(e) of the cosine weighted hemisphere, so a
+    // surface that raises the horizon from e0 to e1 covers sin^2(e1) -
+    // sin^2(e0) of it: that share of the baked indirect light is removed
+    // (a = ambient occlusion) and replaced by the light the surface sends,
+    // taken from the finished frame of the previous frame (rgb).  Combined in
+    // the main pass: E = E_baked * a + rgb.  Nothing beyond half the probe
+    // spacing is touched, so the bake is not counted twice.
+    omw_In vec2 omw_TexCoord;
+    #define IGI_HEADROOM 0.5325
+
+    void main()
+    {
+        omw_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        if (uSSAO < 0.5 && uSSGI < 0.5)
+            return;
+        if (omw_GetDepth(omw_TexCoord) >= 0.999999)
+            return;
+        vec3 Nraw = omw_GetNormalsWorldSpace(omw_TexCoord);
+        if (dot(Nraw, Nraw) < 0.0025)
+            return;
+        vec3 N = normalize(Nraw);
+        vec3 P = omw_GetWorldPosFromUV(omw_TexCoord);
+        vec3 V = normalize(omw.eyePos.xyz - P);
+        float R = max(0.5 * @SPACING@, 32.0);
+        // directions in the plane facing the camera, rotated per pixel
+        // (interleaved pattern; the main pass filters 5x5)
+        float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        float rot = jit * 6.2831853;
+        vec3 t1 = normalize(abs(V.z) < 0.9 ? cross(V, vec3(0.0, 0.0, 1.0)) : cross(V, vec3(1.0, 0.0, 0.0)));
+        vec3 t2 = cross(V, t1);
+        mat4 vp = omw.projectionMatrix * omw.viewMatrix;
+        mat4 vpPrev = omw.projectionMatrix * omw.prevViewMatrix;
+        const float NDIR = 4.0;
+        const float NSTEP = 8.0;
+        const float BIAS = 0.1;   // sin of ~6 deg: normal maps tilt the plane
+        vec3 G = vec3(0.0);
+        float occ = 0.0;
+        for (int k = 0; k < 4; ++k)
+        {
+            float a = rot + float(k) * 1.5707963;
+            vec3 dW = t1 * cos(a) + t2 * sin(a);
+            float hmax = 0.0;   // sin^2 of the highest elevation so far
+            for (int i = 0; i < 8; ++i)
+            {
+                float s = (float(i) + fract(jit * 1.618034 + float(k) * 0.25)) / NSTEP;
+                vec3 Q = P + dW * (R * s * s + 1.0);
+                vec4 c = vp * vec4(Q, 1.0);
+                if (c.w <= 0.0)
+                    break;
+                vec2 uv = c.xy / c.w * 0.5 + 0.5;
+                if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
+                    break;
+                if (omw_GetDepth(uv) >= 0.999999)
+                    continue;
+                vec3 Ps = omw_GetWorldPosFromUV(uv);
+                vec3 v = Ps - P;
+                float d = length(v);
+                if (d < 0.5 || d > R)
+                    continue;
+                float se = dot(v / d, N) - BIAS;
+                if (se <= 0.0)
+                    continue;
+                float h = se * se;
+                if (h <= hmax)
+                    continue;
+                float fall = 1.0 - smoothstep(0.6 * R, R, d);
+                float dh = (h - hmax) * fall;
+                hmax = mix(hmax, h, fall);
+                occ += dh;
+                if (uSSGI > 0.5)
+                {
+                    // light sent by the surface element: last frame's
+                    // finished picture at the same point (reprojected)
+                    vec4 cp = vpPrev * vec4(Ps, 1.0);
+                    if (cp.w > 0.0)
+                    {
+                        vec2 up = cp.xy / cp.w * 0.5 + 0.5;
+                        if (all(greaterThanEqual(up, vec2(0.0))) && all(lessThanEqual(up, vec2(1.0))))
+                        {
+                            vec4 fin = omw_Texture2D(@CMRT@_fin, up);
+                            float zPrev = -(omw.prevViewMatrix * vec4(Ps, 1.0)).z;
+                            if (fin.a > 0.0 && abs(fin.a - zPrev) < 0.02 * zPrev + 4.0)
+                            {
+                                // a surface facing away sends nothing this way
+                                vec3 Ns = normalize(omw_GetNormalsWorldSpace(uv) + vec3(1e-6));
+                                float facing = clamp(-dot(Ns, v / d) * 4.0, 0.0, 1.0);
+                                vec3 M = pow(max(fin.rgb / IGI_HEADROOM, vec3(0.0)), vec3(2.2));
+                                G += M * dh * facing;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        float ao = clamp(1.0 - occ / NDIR, 0.0, 1.0);
+        // with the near light on, the covered share is always replaced (not added)
+        omw_FragColor = vec4(uSSGI > 0.5 ? G / NDIR : vec3(0.0), ao);
+    }
+}
+
+fragment out(rt1=@CMRT@_fin) {
+    // the main pass draws into @CMRT@_fin (kept for the next frame's ssgi
+    // pass); this copies it to the screen
+    omw_In vec2 omw_TexCoord;
+
+    void main()
+    {
+        omw_FragColor = vec4(omw_Texture2D(@CMRT@_fin, omw_TexCoord).rgb, 1.0);
+    }
+}
