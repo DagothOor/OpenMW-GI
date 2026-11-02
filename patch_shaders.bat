@@ -3,7 +3,7 @@ chcp 65001 >nul
 setlocal
 rem Обновляет уже запечённые шейдеры до текущего шаблона без нового запекания
 rem (код теней ламп, вывод). Запечённые данные не трогает.
-set "OUT=E:\SteamLibrary\steamapps\common\Morrowind\mods\InteriorGI"
+set "OUT=D:\SteamLibrary\steamapps\common\Morrowind\mods\InteriorGI"
 
 set "HERE=%~dp0"
 set "PATH=%HERE%python;%HERE%python\Library\bin;%PATH%"

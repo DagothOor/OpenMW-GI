@@ -19,20 +19,20 @@ SETTINGS = os.path.join(HERE, "gui_settings.json")
 PORT = 8765
 
 DEFAULTS = {
-    "cfg": r"C:\Users\beatb\OneDrive\Документы\My Games\OpenMW\openmw.cfg",
-    "out": r"E:\SteamLibrary\steamapps\common\Morrowind\mods\InteriorGI",
+    "cfg": r"C:\Users\racer\Documents\My Games\OpenMW\openmw.cfg",
+    "out": r"D:\SteamLibrary\steamapps\common\Morrowind\mods\InteriorGI",
     "albedo": "", "albedo_suffix": "",
     "cells": "vivec*", "skip_existing": True, "phys_flames": True,
     "regions": "", "boxes": "1,-15,6,-8", "grids": "", "pad": "0",
     "spacing": "128", "rays": "128", "bounces": "3", "suns": "9", "hor": "32",
-    "vc_out": r"E:\SteamLibrary\steamapps\common\Morrowind\mods\VertexColorFix",
-    "vanilla_dirs": r"E:\SteamLibrary\steamapps\common\Morrowind\mods\optimization patch",
-    "ao_out": r"E:\SteamLibrary\steamapps\common\Morrowind\mods\AOBaked",
-    "ao_src": "E:\\SteamLibrary\\steamapps\\common\\Morrowind\\mods\\Vurt's\\ascadian\n"
-              "E:\\SteamLibrary\\steamapps\\common\\Morrowind\\mods\\Vurt's\\bitter coast",
-    "ao_base": "E:\\SteamLibrary\\steamapps\\common\\Morrowind\\mods\\Vurt's\\ascadian\\Meshes\\f\\Новая папка",
+    "vc_out": r"D:\SteamLibrary\steamapps\common\Morrowind\mods\VertexColorFix",
+    "vanilla_dirs": r"D:\SteamLibrary\steamapps\common\Morrowind\mods\optimization patch",
+    "ao_out": r"D:\SteamLibrary\steamapps\common\Morrowind\mods\AOBaked",
+    "ao_src": "D:\\SteamLibrary\\steamapps\\common\\Morrowind\\mods\\Vurt's\\ascadian\n"
+              "D:\\SteamLibrary\\steamapps\\common\\Morrowind\\mods\\Vurt's\\bitter coast",
+    "ao_base": "D:\\SteamLibrary\\steamapps\\common\\Morrowind\\mods\\Vurt's\\ascadian\\Meshes\\f\\Новая папка",
     "ao_vanilla": "", "ao_rays": "256", "ao_bounces": "3", "ao_maxdist": "64", "ao_replace": False,
-    "orm_out": r"E:\SteamLibrary\steamapps\common\Morrowind\mods\ORMfromSpec",
+    "orm_out": r"D:\SteamLibrary\steamapps\common\Morrowind\mods\ORMfromSpec",
     "alb_lift": True, "alb_strength": "0.6",
     "alb_table_on": True, "alb_table": os.path.join(HERE, "albedo_table.csv"),
     "material_maps": "off",

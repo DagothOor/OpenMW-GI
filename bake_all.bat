@@ -3,8 +3,8 @@ chcp 65001 >nul
 setlocal
 rem ======== настройки ========
 rem openmw.cfg и папка мода, куда пишется результат
-set "CFG=C:\Users\beatb\OneDrive\Документы\My Games\OpenMW\openmw.cfg"
-set "OUT=E:\SteamLibrary\steamapps\common\Morrowind\mods\InteriorGI"
+set "CFG=C:\Users\racer\Documents\My Games\OpenMW\openmw.cfg"
+set "OUT=D:\SteamLibrary\steamapps\common\Morrowind\mods\InteriorGI"
 rem какие помещения: несколько масок через ; (balmora*;hlormaren*), * для всей игры
 rem уже запечённые помещения пропускаются (их шейдеры обновляет patch_shaders.bat);
 rem чтобы перепечь заново, удалите строку SKIP ниже или оставьте её пустой: set "SKIP="

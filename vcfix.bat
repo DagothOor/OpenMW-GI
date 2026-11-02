@@ -2,12 +2,12 @@
 chcp 65001 >nul
 setlocal
 rem ======== настройки ========
-set "CFG=C:\Users\beatb\OneDrive\Документы\My Games\OpenMW\openmw.cfg"
+set "CFG=C:\Users\racer\Documents\My Games\OpenMW\openmw.cfg"
 rem куда писать исправленные копии моделей
-set "OUT=E:\SteamLibrary\steamapps\common\Morrowind\mods\VertexColorFix"
+set "OUT=D:\SteamLibrary\steamapps\common\Morrowind\mods\VertexColorFix"
 rem папки модов, которые только перепаковывают ванильные модели (их модели тоже обрабатываются);
 rem несколько: VANILLA=--vanilla-dir "папка1" --vanilla-dir "папка2"
-set VANILLA=--vanilla-dir "E:\SteamLibrary\steamapps\common\Morrowind\mods\optimization patch"
+set VANILLA=--vanilla-dir "D:\SteamLibrary\steamapps\common\Morrowind\mods\optimization patch"
 rem ===========================
 
 set "HERE=%~dp0"
