@@ -492,7 +492,7 @@ def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, na
     filled = res["filled"]
     vsky = res["vsky"].astype(np.float32).copy()             # (X,Y,Z,4)
     ssky = res["ssky"].astype(np.float32)                    # (X,Y,Z,3,4)
-    sun = res["sun"].astype(np.float32)                      # (X,Y,Z,K,3,4)
+    sun = np.asarray(res["sun"], dtype=np.float32)           # (X,Y,Z,K,3,4), no copy (can be GBs)
     K = sun.shape[3]
     bsky = ssky - vsky[..., None, :]
     bsky_l = np.einsum("c,xyzcj->xyzj", LUM, bsky)
@@ -506,8 +506,11 @@ def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, na
     # positions, an own colour for the two positions at each end.
     day_k, end_k = sun_colour_groups(K)
     ch_sun = np.ones(valid.shape + (4,), np.float32)
-    tot = np.take(sun, day_k, axis=3)[..., 0].sum(3)         # (X,Y,Z,3)
-    lday = np.take(sun_l, day_k, axis=3)[..., 0].sum(3)      # (X,Y,Z)
+    tot = np.zeros(valid.shape + (3,), np.float32)           # (X,Y,Z,3), summed without copying sun
+    lday = np.zeros(valid.shape, np.float32)                 # (X,Y,Z)
+    for k in day_k:
+        tot += sun[..., k, :, 0]
+        lday += sun_l[..., k, 0]
     ch_sun[..., :3] = tot / np.maximum(lday[..., None], 1e-6)
     ch_sun[..., :3] = np.where(lday[..., None] > 1e-6, ch_sun[..., :3], 1.0)
     # end positions: colour of luminance 1 as (r, b); g follows from the

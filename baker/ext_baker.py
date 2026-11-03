@@ -25,7 +25,7 @@ import numpy as np
 from numba import njit, prange
 
 from tracer import intersect, rand01
-from baker import (probe_dir, shade_hit, vis_moments, vis_weight, dilate, OCT)
+from baker import (probe_dir, shade_hit, vis_moments, vis_weight, dilate_inplace, OCT)
 
 GROUND_ALBEDO = 0.2
 CELL = 8192.0
@@ -353,23 +353,30 @@ def bake_exterior(sc, lands, grids, spacing=128.0, nrays=128, bounces=3, K=9, ma
 
     vis = scatter(vflat, (OCT * OCT,))
     C = 1 + K
+    # One grid array, updated in place: a bounce reads only valid probes
+    # (grid_weights), so the probes inside walls are filled once at the end.
+    # (Copying the grid per bounce needed 5 GB per copy for 6x6 cells.)
     coef = np.zeros((X, Y, Z, C, 3, 4), np.float32)
+    cflat = coef.reshape(-1, C, 3, 4)
     for b in range(bounces):
         t0 = time.time()
         flat = gather_ext(ids, nrays, sd, hp, hn, ha, hs_, hst, origin, float(spacing), dims, coef, valid, vis,
                           GROUND_ALBEDO)
-        full = scatter(flat, (C, 3, 4)).reshape(X, Y, Z, C * 3, 4)
-        coef = dilate(full, valid).reshape(X, Y, Z, C, 3, 4)
-        log(f"  bounce {b + 1}: mean sky {coef[valid > 0][:, 0, 1, 0].mean():.3f} "
-            f"sun(noon) {coef[valid > 0][:, 1 + K // 2, 1, 0].mean():.3f} ({time.time() - t0:.1f}s)")
-    vs = dilate(scatter(vsky, (4,)).reshape(X, Y, Z, 1, 4), valid)[..., 0, :]
+        cflat[ids] = flat
+        del flat
+        log(f"  bounce {b + 1}: mean sky {cflat[ids, 0, 1, 0].mean():.3f} "
+            f"sun(noon) {cflat[ids, 1 + K // 2, 1, 0].mean():.3f} ({time.time() - t0:.1f}s)")
+    dilate_inplace(coef, valid)
+    vs = scatter(vsky, (4,))
+    dilate_inplace(vs, valid)
     t0 = time.time()
     hcol = np.repeat(H[:, :, None], Z, axis=2).ravel()[ids].astype(np.float64)
     dv = sun_direct_vis(pos, ids, 32, float(spacing), sd, hcol,
                         sc["verts"], sc["tris"], sc["uv"], sc["col"], sc["tmat"], sc["town"],
                         sc["mat_tex"], sc["mat_flags"], sc["mat_thr"], sc["atlas"],
                         sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"])
-    dsun = dilate(scatter(dv, (K,)).reshape(X, Y, Z, 1, K), valid)[..., 0, :]
+    dsun = scatter(dv, (K,))
+    dilate_inplace(dsun, valid)
     log(f"  direct sun visibility of the cells ({time.time() - t0:.1f}s)")
     filled = valid.astype(bool)
     for _ in range(4):

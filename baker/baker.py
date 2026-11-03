@@ -509,31 +509,52 @@ def gather(ids, nrays, hit_pos, hit_nrm, hit_alb, hit_l0, hit_state, origin, spa
     return out
 
 
-def dilate(coef, valid, iterations=4):
-    """Fill invalid probes (inside walls) from valid neighbours."""
-    coef = coef.copy()
-    filled = valid.copy().astype(bool)
+def dilate_inplace(arr, valid, iterations=4):
+    """Fill invalid probes (inside walls) from valid neighbours, in place.
+    arr: contiguous (X,Y,Z,...).  Each pass gives the probes next to filled
+    ones the mean of their filled neighbours (6 directions, no wrap-around).
+    Only those probes are touched, so the memory used is the size of that
+    front, not of the grid (a 6x6 cell exterior has 12 million grid points:
+    the earlier version made several full copies and ran out of memory).
+    Returns the filled mask (X,Y,Z)."""
     X, Y, Z = valid.shape
+    flat = arr.reshape(X * Y * Z, -1)
+    if not np.shares_memory(flat, arr):
+        raise ValueError("dilate_inplace needs a contiguous array")
+    filled = valid.astype(bool).ravel()
+    dirs = ((Y * Z, 0, 1), (-Y * Z, 0, -1), (Z, 1, 1), (-Z, 1, -1), (1, 2, 1), (-1, 2, -1))
+    size = (X, Y, Z)
     for _ in range(iterations):
-        acc = np.zeros_like(coef)
-        cnt = np.zeros(valid.shape)
-        for dx, dy, dz in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)):
-            src = np.roll(filled, (dx, dy, dz), axis=(0, 1, 2))
-            val = np.roll(coef, (dx, dy, dz), axis=(0, 1, 2))
-            # do not wrap around the edges
-            m = src.copy()
-            if dx == 1: m[0] = False
-            if dx == -1: m[-1] = False
-            if dy == 1: m[:, 0] = False
-            if dy == -1: m[:, -1] = False
-            if dz == 1: m[:, :, 0] = False
-            if dz == -1: m[:, :, -1] = False
-            acc[m] += val[m]
-            cnt[m] += 1
-        new = (~filled) & (cnt > 0)
-        coef[new] = acc[new] / cnt[new][..., None, None] if coef.ndim == 5 else acc[new] / cnt[new][..., None]
-        filled |= new
-    return coef
+        f3 = filled.reshape(X, Y, Z)
+        nb = np.zeros_like(f3)
+        nb[1:] |= f3[:-1]; nb[:-1] |= f3[1:]
+        nb[:, 1:] |= f3[:, :-1]; nb[:, :-1] |= f3[:, 1:]
+        nb[:, :, 1:] |= f3[:, :, :-1]; nb[:, :, :-1] |= f3[:, :, 1:]
+        front = np.nonzero((nb & ~f3).ravel())[0]
+        if len(front) == 0:
+            break
+        coords = np.unravel_index(front, size)
+        acc = np.zeros((len(front), flat.shape[1]), flat.dtype)
+        cnt = np.zeros(len(front), np.int32)
+        for step, axis, sign in dirs:
+            c = coords[axis]
+            ok = (c + sign >= 0) & (c + sign < size[axis])
+            sel = np.nonzero(ok)[0]
+            nbi = front[sel] + step
+            m = filled[nbi]
+            sel, nbi = sel[m], nbi[m]
+            acc[sel] += flat[nbi]
+            cnt[sel] += 1
+        flat[front] = acc / cnt[:, None].astype(flat.dtype)
+        filled[front] = True
+    return filled.reshape(X, Y, Z)
+
+
+def dilate(coef, valid, iterations=4):
+    """Fill invalid probes (inside walls) from valid neighbours (a copy)."""
+    out = np.array(coef, copy=True, order="C")
+    dilate_inplace(out, valid, iterations)
+    return out
 
 
 # --------------------------------------------------------------------------
