@@ -17,8 +17,8 @@ uniform_float uSSGI {
 }
 
 render_target @CMRT@_gi {
-    width_ratio = 1.0;
-    height_ratio = 1.0;
+    width_ratio = 0.5;
+    height_ratio = 0.5;
     internal_format = rgba16f;
     source_type = float;
     source_format = rgba;
@@ -46,6 +46,8 @@ fragment ssgi(target=@CMRT@_gi, rt1=@CMRT@_fin) {
     // @CMRT@_fin: the finished frame of the main pass, kept until the next
     // frame: the light that nearby surfaces send (rgb as on screen, a = view
     // depth, 0 = none).
+    // Half resolution (a quarter of the pixels): the result is smooth and the
+    // main pass filters it 5x5 with depth weights at full resolution anyway.
     // Near field indirect light (horizon based, Mayaux 2018 / Jimenez 2016).
     // The baked probes hold the light from everything around, but only at the
     // probe spacing: a corner, a crate on the floor, a character are below
