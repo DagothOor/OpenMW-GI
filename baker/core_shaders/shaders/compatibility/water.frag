@@ -247,7 +247,14 @@ void main(void)
     gl_FragData[0] = applyFogAtDist(gl_FragData[0], radialDepth, linearDepth, far);
 
 #if !@disableNormals
-    gl_FragData[1].rgb = normalize(gl_NormalMatrix * normal) * 0.5 + 0.5;
+    // IGI: the normal's length carries a number for the InteriorGI post
+    // shaders in a checkerboard (see objects.frag): even pixels the sun
+    // shadow (1 here, as before), odd pixels the share of the sun highlight
+    // that they shadow themselves (0 here: this shader already shadows its
+    // highlight with the shadow map).  A plain unit normal read as share 1
+    // and made every other water pixel dark in shadows.
+    float igiV = mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) < 0.5 ? 1.0 : 0.0;
+    gl_FragData[1].rgb = normalize(gl_NormalMatrix * normal) * (0.25 + 0.25 * igiV) + 0.5;
 #endif
 
     applyShadowDebugOverlay();
