@@ -156,9 +156,9 @@
 // buffer on every other pixel (checkerboard, see objects.frag).
 vec3 igiSunSpec = vec3(0.0);
 float igiSpecShare = 0.0;
-// IGI: reflectance at grazing angles; < 0 = Fresnel (1 + specular tint),
-// >= 0 = this value at all angles (OpenMW _spec maps, see specMapToPBR)
-float igiF90 = -1.0;
+// IGI: reflectance per colour channel from an OpenMW _spec map, the same at
+// all angles (see specMapToPBR); x < 0 = no such map: f0_scalar and Fresnel
+vec3 igiSpecF0 = vec3(-1.0);
 // IGI: reflectance of the ground for outdoor ambient light
 #define IGI_GROUND_ALBEDO 0.2
 // IGI: 1 = _spec maps are in the OpenMW/Morrowind format (RGB specular colour,
@@ -806,11 +806,11 @@ vec3 doLightingPBR(float alpha, vec3 diffuseColor, vec3 diffuseVertexColor, vec3
     
     vec3 f90 = vec3(1.0) + specularTint;
     vec3 f0 = vec3(f0_scalar) * f90;
-    if (igiF90 >= 0.0)
+    if (igiSpecF0.x >= 0.0)
     {
-        // IGI: OpenMW _spec map: vanilla's highlight, no Fresnel
-        f0 = vec3(f0_scalar);
-        f90 = vec3(igiF90);
+        // IGI: OpenMW _spec map: vanilla's highlight and its colour, no Fresnel
+        f0 = igiSpecF0;
+        f90 = igiSpecF0;
     }
     
     // should be:
@@ -953,19 +953,20 @@ void specMapToPBR(vec4 specTex, out float metallicity, out float roughness, out 
     f0_scalar = 0.04;   // non-metal part; metals take F0 from the albedo
     return;
 #else
-    // IGI: _spec maps in the OpenMW format: RGB = strength ks of the
-    // highlight, alpha = Blinn-Phong exponent n / 255 (a map without alpha
+    // IGI: _spec maps in the OpenMW format: RGB = strength and colour ks of
+    // the highlight, alpha = Blinn-Phong exponent n / 255 (a map without alpha
     // reads as n = 255).  Vanilla OpenMW draws ks * (N.H)^n * light: not
     // normalised, no Fresnel.  The same lobe in GGX: alpha = sqrt(2 / (n + 2)),
     // its peak is (n + 2) / 8 times the reflectance (with the PI of this
     // lighting), so the reflectance that gives vanilla's highlight is
-    // 8 ks / (n + 2), and it stays the same at all angles (igiF90).
+    // 8 ks / (n + 2), and it stays the same at all angles (igiSpecF0).
     // No metal, no AO channel in this format.
     metallicity = 0.0;
     ao = 1.0;
+    // Per channel, so the highlight keeps the map's colour (gold, copper).
     float n = specTex.a * 255.0;
-    f0_scalar = clamp(dot(specTex.rgb, vec3(1.0 / 3.0)) * 8.0 / (n + 2.0), 0.0, 1.0);
-    igiF90 = f0_scalar;
+    igiSpecF0 = clamp(specTex.rgb * (8.0 / (n + 2.0)), 0.0, 1.0);
+    f0_scalar = dot(igiSpecF0, vec3(1.0 / 3.0));
     roughness = max(sqrt(2.0 / (n + 2.0)), PBR_MAT_ROUGHNESS_FLOOR);
     return;
 #endif
