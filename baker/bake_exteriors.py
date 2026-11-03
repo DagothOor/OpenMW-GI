@@ -58,7 +58,13 @@ def write_registry(out_dir, entry=None):
         with open(reg_path, encoding="utf-8") as f:
             reg = json.load(f)
     if entry is not None:
-        reg[entry["region"]] = entry
+        # The newest bake wins: earlier regions lying wholly inside it are
+        # dropped from the list (their files stay), and it goes first, since
+        # player.lua takes the first region that contains the player.
+        x0, y0, x1, y1 = entry["bounds"]
+        inside = lambda b: b[0] >= x0 - 1 and b[1] >= y0 - 1 and b[2] <= x1 + 1 and b[3] <= y1 + 1  # noqa: E731
+        reg = {k: e for k, e in reg.items() if k != entry["region"] and not inside(e["bounds"])}
+        reg = {entry["region"]: entry, **reg}
     # regions whose shader is gone (deleted, or baked into another folder)
     reg = {k: e for k, e in reg.items()
            if os.path.exists(os.path.join(out_dir, "shaders", e["shader"] + ".omwfx"))}
