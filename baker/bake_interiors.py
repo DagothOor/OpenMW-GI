@@ -51,6 +51,9 @@ def main():
     ap.add_argument("--material-maps", choices=("off", "orm", "gloss"), default="off",
                     help="material maps for the diffuse reflectance: off, orm (_orm: metal), "
                          "gloss (_spec in the OpenMW format: specular reflectance)")
+    ap.add_argument("--box", action="append", default=[],
+                    help="only interiors whose entrance (a door, also through other interiors) is in this "
+                         "rectangle of exterior cells x0,y0,x1,y1 (repeatable); --cells still applies")
     ap.add_argument("--skip-existing", action="store_true",
                     help="do not rebake cells whose shader already exists in --out (resume an interrupted run)")
     ap.add_argument("--designer-lights", action="store_true",
@@ -80,6 +83,12 @@ def main():
     patterns = [p.strip() for p in args.cells.lower().split(";") if p.strip()]
     cells = [c for c in game.interior_cells()
              if any(fnmatch.fnmatch(c["name"].lower(), p) for p in patterns)]
+    if args.box:
+        import area
+        boxes = [tuple(int(v) for v in b.replace(" ", "").split(",")) for b in args.box]
+        links = area.interior_links(*area.doors_of_game(game))
+        cells = [c for c in cells if area.in_boxes(links.get(c["name"].lower(), ()), boxes)]
+        print(f"area {' '.join(args.box)}: interiors entered from these exterior cells")
     print(f"{len(cells)} interior cells to bake")
     mapping = {}
     baked_cells = []

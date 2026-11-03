@@ -9,7 +9,8 @@
   «Обновить шейдеры» has not been run since the templates changed; broken =
   the shader lacks the bake's numbers, the region has to be baked again;
   missing = listed, but its shader file is gone.
-- The same states counted for the baked interiors.
+- The same states for the baked interiors, and where each interior is on
+  the map: the exterior cells with a door leading into it (area.py).
 """
 import base64
 import json
@@ -17,8 +18,10 @@ import math
 import os
 import struct
 
+import area
 import rebuild_shaders
 import tes3
+import writer
 from game import find_in_data, parse_openmw_cfg
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -39,17 +42,26 @@ def _scan(path, enc, cells, names):
         i += 16 + size
         if tag == b"CELL":
             name, flags, grid = "", 0, None
+            dests = set()
+            in_refs = False
             for st, sd in tes3._subrecords(data):
-                if st == b"NAME":
+                if st in (b"FRMR", b"MVRF"):
+                    in_refs = True
+                elif not in_refs and st == b"NAME":
                     name = tes3._zstr(sd, enc)
-                elif st == b"DATA" and len(sd) >= 12:
+                elif not in_refs and st == b"DATA" and len(sd) >= 12:
                     flags, gx, gy = struct.unpack_from("<Iii", sd, 0)
                     grid = (gx, gy)
-                elif st == b"FRMR":
-                    break          # references follow: not needed here
-            if grid is None or flags & 0x01:
-                continue           # interior
-            c = cells.setdefault(grid, {"name": "", "land": False, "wnam": None})
+                elif in_refs and st == b"DNAM":
+                    dests.add(tes3._zstr(sd, enc))   # door to an interior
+            if flags & 0x01:
+                if name:
+                    names.setdefault(name.lower(), [name, set()])[1].update(dests)
+                continue
+            if grid is None:
+                continue
+            c = cells.setdefault(grid, {"name": "", "land": False, "wnam": None, "doors": set()})
+            c["doors"].update(dests)
             if name:
                 c["name"] = name
         elif tag == b"LAND":
@@ -61,7 +73,7 @@ def _scan(path, enc, cells, names):
                     wnam = sd[:81]
             if grid is None:
                 continue
-            c = cells.setdefault(tuple(grid), {"name": "", "land": False, "wnam": None})
+            c = cells.setdefault(tuple(grid), {"name": "", "land": False, "wnam": None, "doors": set()})
             c["land"] = True
             if wnam is not None:
                 c["wnam"] = base64.b64encode(wnam).decode("ascii")
@@ -86,11 +98,16 @@ def world(cfg_path):
             return cached["world"]
     except (OSError, ValueError, KeyError):
         pass
-    cells = {}
+    cells, interiors = {}, {}
     for p, _s, _t in files:
-        _scan(p, enc, cells, None)
+        _scan(p, enc, cells, interiors)
+    links = area.interior_links({g: c["doors"] for g, c in cells.items()},
+                                {k: v[1] for k, v in interiors.items()})
     out = {"cells": [[g[0], g[1], c["name"], c["wnam"] or ""] for g, c in sorted(cells.items())
-                     if c["land"] or c["name"]]}
+                     if c["land"] or c["name"]],
+           # interior: [name, shader, [[x, y], ...]]
+           "interiors": [[interiors[k][0], writer.shader_name(interiors[k][0]), sorted(list(g) for g in v)]
+                         for k, v in sorted(links.items())]}
     try:
         with open(CACHE, "w", encoding="utf-8") as f:
             json.dump({"files": files, "world": out}, f)
@@ -133,6 +150,7 @@ def baked(out_dir):
         seen[shader] = r
         regions.append(r)
     interiors = {"current": 0, "outdated": 0, "broken": 0}
+    states = {}     # interior shader name -> state
     if os.path.isdir(sh_dir):
         for fn in sorted(os.listdir(sh_dir)):
             if not fn.startswith("igi_") or not fn.endswith(".omwfx") or fn.startswith("igi_ext_"):
@@ -145,5 +163,7 @@ def baked(out_dir):
                 head = f.read()
             if "Baked physical interior lighting:" not in head and "LAMP_POS" not in head:
                 continue
-            interiors[_state(p, name, False)] += 1
-    return {"regions": regions, "interiors": interiors}
+            st = _state(p, name, False)
+            interiors[st] += 1
+            states[name] = st
+    return {"regions": regions, "interiors": interiors, "states": states}

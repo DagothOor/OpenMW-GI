@@ -36,6 +36,7 @@ DEFAULTS = {
     "alb_lift": True, "alb_strength": "0.6",
     "alb_table_on": True, "alb_table": os.path.join(HERE, "albedo_table.csv"),
     "material_maps": "off",
+    "int_area": False,
 }
 
 
@@ -69,9 +70,16 @@ def build_command(job, s):
         albedo += ["--albedo-table", s["alb_table"]]
     albedo += ["--material-maps", s.get("material_maps") or "off"]
     if job == "interiors":
-        cmd = py + [os.path.join(HERE, "bake_interiors.py"), "--cfg", s["cfg"], "--out", s["out"], "--cells", s["cells"]]
+        cells = "*" if s.get("int_area") else s["cells"]   # area mode: the map decides, not the masks
+        cmd = py + [os.path.join(HERE, "bake_interiors.py"), "--cfg", s["cfg"], "--out", s["out"], "--cells", cells]
         if s.get("skip_existing"):
             cmd.append("--skip-existing")
+        if s.get("int_area"):
+            boxes = lines(s["boxes"])
+            if not boxes:
+                raise ValueError("выбрано «только интерьеры из прямоугольников», но на карте ничего не выбрано")
+            for b in boxes:
+                cmd += ["--box=" + b.replace(" ", "")]
         if not s.get("phys_flames", True):
             cmd.append("--designer-lights")
         return cmd + albedo
@@ -207,6 +215,8 @@ button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:
 
 <section><h2>Интерьеры</h2>
 <label>Маски ячеек через ; (balmora*;vivec*), * — вся игра</label><input type=text id=cells>
+<label><input type=checkbox id=int_area> интерьеры по карте: все, вход в которые в выбранных прямоугольниках (маски выше тогда не действуют)</label>
+<div id=intsel class=hint></div>
 <label><input type=checkbox id=skip_existing> пропускать уже запечённые</label>
 <label><input type=checkbox id=phys_flames> физическая яркость огня (свечи, лампы, факелы, костры в канделах); выкл. = как задал автор</label>
 <button onclick="run('interiors')">Запечь интерьеры</button>
@@ -251,7 +261,8 @@ button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:
 <div class=legend><span><i style="background:#3fae5a"></i>запечено, шейдер актуален</span>
 <span><i style="background:#e0902a"></i>запечено, шейдер не обновлён (нужно «Обновить шейдеры»)</span>
 <span><i style="background:#d04040"></i>нужно запечь заново</span>
-<span><i style="background:transparent;border:2px dashed #f2d74e;width:8px;height:8px"></i>выбрано для запекания</span></div>
+<span><i style="background:transparent;border:2px dashed #f2d74e;width:8px;height:8px"></i>выбрано для запекания</span>
+<span><i style="background:#cfd3d8;border-radius:6px"></i>точка в углу ячейки: интерьеры с входом здесь (цвет как выше, светлая — есть незапечённые; видна при приближении)</span></div>
 <div id=intstate class=hint></div>
 <div class=hint>Левая кнопка: протянуть — выбрать прямоугольник ячеек (попадает в «Прямоугольники ячеек»); щелчок по выбранному — убрать. Колесо — масштаб, правая кнопка — сдвиг.</div>
 <button class=sec onclick="loadMap(true)">Обновить карту</button> <button class=sec onclick="clearBoxes()">Снять выбор</button>
@@ -259,7 +270,7 @@ button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:
 <div id=status>—</div><button class=sec id=stop onclick="stopJob()">Остановить</button>
 <div id=log></div></div></main>
 <script>
-const F=['cfg','out','albedo','albedo_suffix','cells','skip_existing','phys_flames','regions','boxes','grids','pad','spacing','rays','bounces','suns','hor','vc_out','vanilla_dirs','ao_out','ao_src','ao_base','ao_vanilla','ao_rays','ao_bounces','ao_maxdist','ao_replace','orm_out','alb_lift','alb_strength','alb_table_on','alb_table','material_maps'];
+const F=['cfg','out','albedo','albedo_suffix','cells','skip_existing','phys_flames','regions','boxes','grids','pad','spacing','rays','bounces','suns','hor','vc_out','vanilla_dirs','ao_out','ao_src','ao_base','ao_vanilla','ao_rays','ao_bounces','ao_maxdist','ao_replace','orm_out','alb_lift','alb_strength','alb_table_on','alb_table','material_maps','int_area'];
 let total=0,wasRunning=false;
 function vals(){const o={};for(const k of F){const e=document.getElementById(k);o[k]=e.type=='checkbox'?e.checked:e.value}return o}
 async function init(){const s=await (await fetch('/settings')).json();for(const k of F){const e=document.getElementById(k);if(e.type=='checkbox')e.checked=!!s[k];else e.value=s[k]??''}
@@ -273,7 +284,8 @@ async function loadMap(force){
  try{const q='/mapdata?cfg='+encodeURIComponent(document.getElementById('cfg').value)+'&out='+encodeURIComponent(document.getElementById('out').value);
  const d=await (await fetch(q)).json();
  if(d.error){tip.textContent='Карта: '+d.error;return}
- M.cells=d.world.cells;M.regions=d.baked.regions;M.byKey={};
+ M.cells=d.world.cells;M.regions=d.baked.regions;M.byKey={};M.ints=d.world.interiors||[];M.states=d.baked.states||{};M.cellInt={};
+ M.ints.forEach((it,i)=>{for(const g of it[2])(M.cellInt[g[0]+','+g[1]]=M.cellInt[g[0]+','+g[1]]||[]).push(i)});
  let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;const nm={};
  for(const c of M.cells){M.byKey[c[0]+','+c[1]]=c;x0=Math.min(x0,c[0]);y0=Math.min(y0,c[1]);x1=Math.max(x1,c[0]);y1=Math.max(y1,c[1]);
   if(c[2]){(nm[c[2]]=nm[c[2]]||[]).push(c)}}
@@ -301,13 +313,15 @@ function setBoxes(b){document.getElementById('boxes').value=b.map(a=>a.join(',')
 function clearBoxes(){setBoxes([])}
 function rect(g,a,fill,stroke,dash){const [sx,sy]=toScr(a[0],a[3]+1);const w=(a[2]-a[0]+1)*M.sc,h=(a[3]-a[1]+1)*M.sc;
  if(fill){g.fillStyle=fill;g.fillRect(sx,sy,w,h)}g.setLineDash(dash||[]);g.lineWidth=2;g.strokeStyle=stroke;g.strokeRect(sx+1,sy+1,w-2,h-2);g.setLineDash([])}
-function draw(){const cv=document.getElementById('map');if(cv.width!=cv.clientWidth||cv.height!=cv.clientHeight){cv.width=cv.clientWidth;cv.height=cv.clientHeight}
+function draw(){selSummary();const cv=document.getElementById('map');if(cv.width!=cv.clientWidth||cv.height!=cv.clientHeight){cv.width=cv.clientWidth;cv.height=cv.clientHeight}
  const g=cv.getContext('2d');g.fillStyle='#0d1a26';g.fillRect(0,0,cv.width,cv.height);if(!M.img)return;
  const [x0,y0,x1,y1]=M.bx;const [sx,sy]=toScr(x0,y1+1);g.imageSmoothingEnabled=M.sc<9;g.drawImage(M.img,sx,sy,(x1-x0+1)*M.sc,(y1-y0+1)*M.sc);
  if(M.sc>=12){g.strokeStyle='rgba(0,0,0,0.18)';g.lineWidth=1;g.beginPath();
   for(let x=x0;x<=x1+1;x++){const p=toScr(x,0)[0];g.moveTo(p,0);g.lineTo(p,cv.height)}
   for(let y=y0;y<=y1+1;y++){const p=toScr(0,y)[1];g.moveTo(0,p);g.lineTo(cv.width,p)}g.stroke()}
  for(const r of M.regions){const c=STC[r.state]||'#d04040';rect(g,r.cells,c+'55',c)}
+ if(M.sc>=10)for(const k in M.cellInt){const n=intCount(M.cellInt[k]);const [x,y]=k.split(',').map(Number);const [px,py]=toScr(x+0.78,y+0.78);
+  g.beginPath();g.arc(px,py,Math.max(3,M.sc*0.08),0,7);g.fillStyle=n.none+n.broken?'#cfd3d8':(n.outdated?STC.outdated:STC.current);g.fill();g.lineWidth=1;g.strokeStyle='#000';g.stroke()}
  for(const b of boxes())rect(g,b,'rgba(242,215,78,0.15)','#f2d74e',[6,4]);
  if(M.drag&&M.drag.moved){const a=[Math.min(M.drag.a[0],M.drag.b[0]),Math.min(M.drag.a[1],M.drag.b[1]),Math.max(M.drag.a[0],M.drag.b[0]),Math.max(M.drag.a[1],M.drag.b[1])];rect(g,a,'rgba(242,215,78,0.25)','#fff',[4,3])}
  if(M.sc>=6){g.font=(M.sc>=14?'12px':'10px')+' system-ui';g.textAlign='center';
@@ -316,6 +330,14 @@ function draw(){const cv=document.getElementById('map');if(cv.width!=cv.clientWi
    const w=g.measureText(n).width/2+3,h=8;if(used.some(u=>Math.abs(u[0]-px)<u[2]+w&&Math.abs(u[1]-py)<2*h))continue;used.push([px,py,w]);
    g.fillStyle='rgba(0,0,0,0.6)';g.fillText(n,px+1,py+1);g.fillStyle='#f4f4f4';g.fillText(n,px,py)}}}
 function inBox(c,a){return c[0]>=a[0]&&c[0]<=a[2]&&c[1]>=a[1]&&c[1]<=a[3]}
+// interiors (indices into M.ints) -> counts by state of their shader
+function intCount(idx){const n={all:idx.length,current:0,outdated:0,broken:0,none:0};
+ for(const i of idx){const st=M.states[M.ints[i][1]];n[st&&n[st]!==undefined?st:'none']++}return n}
+function intText(n){return n.all+' (актуальны '+n.current+', не обновлены '+n.outdated+', нужно перезапечь '+n.broken+', не запечены '+n.none+')'}
+function selSummary(){const el=document.getElementById('intsel');if(!el)return;const b=boxes();
+ if(!M.ints||!b.length){el.textContent=b.length?'':'На карте ничего не выбрано.';return}
+ const set=new Set();for(const a of b)for(let x=a[0];x<=a[2];x++)for(let y=a[1];y<=a[3];y++)for(const i of (M.cellInt[x+','+y]||[]))set.add(i);
+ el.textContent='Интерьеров с входом в выбранных прямоугольниках: '+intText(intCount([...set]))}
 (function(){const cv=document.getElementById('map');
  cv.addEventListener('contextmenu',e=>e.preventDefault());
  cv.addEventListener('mousedown',e=>{const r=cv.getBoundingClientRect(),px=e.clientX-r.left,py=e.clientY-r.top;
@@ -327,6 +349,7 @@ function inBox(c,a){return c[0]>=a[0]&&c[0]<=a[2]&&c[1]>=a[1]&&c[1]<=a[3]}
   if(M.drag){if(c[0]!=M.drag.b[0]||c[1]!=M.drag.b[1]){M.drag.b=c;M.drag.moved=true}draw()}
   if(px>=0&&py>=0&&px<=r.width&&py<=r.height){const k=M.byKey[c[0]+','+c[1]];let t='ячейка '+c[0]+','+c[1]+(k&&k[2]?' — '+k[2]:'');
    for(const g of M.regions)if(inBox(c,g.cells))t+=' — запечено: '+g.names[0]+', '+STN[g.state];
+   const ii=M.cellInt[c[0]+','+c[1]];if(ii)t+=' — интерьеров: '+intText(intCount(ii));
    document.getElementById('maptip').textContent=t}});
  window.addEventListener('mouseup',e=>{if(M.pan){M.pan=null;return}if(!M.drag)return;const d=M.drag;M.drag=null;
   let b=boxes();
