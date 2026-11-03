@@ -177,8 +177,13 @@ textarea{height:46px;resize:vertical}.row{display:flex;gap:8px}.row>div{flex:1}
 button{background:var(--acc);color:#1d1f22;border:0;border-radius:5px;padding:6px 14px;font-weight:600;cursor:pointer;margin-top:8px}
 button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:default}
 .hint{color:var(--mut);font-size:12px;margin-top:4px}
-#log{background:#111214;border:1px solid var(--bd);border-radius:8px;padding:10px;height:calc(100vh - 150px);overflow:auto;white-space:pre-wrap;font:12px Consolas,monospace}
+#log{background:#111214;border:1px solid var(--bd);border-radius:8px;padding:10px;height:calc(40vh - 60px);min-height:160px;overflow:auto;white-space:pre-wrap;font:12px Consolas,monospace}
 #status{color:var(--mut);margin-bottom:6px}
+#mapbox{position:relative;height:56vh;min-height:320px;background:#0d1a26;border:1px solid var(--bd);border-radius:8px;overflow:hidden}
+#map{width:100%;height:100%;display:block;cursor:crosshair}
+#maptip{color:var(--mut);font-size:12px;margin:4px 0 2px;min-height:16px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--mut);margin-top:4px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:5px;vertical-align:-2px}
 @media(max-width:900px){main{grid-template-columns:1fr}#log{height:50vh}}
 </style></head><body>
 <header><h1>InteriorGI — бейкер</h1></header>
@@ -239,13 +244,98 @@ button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:
 <label>spec2orm: куда писать</label><input type=text id=orm_out>
 <button onclick="run('spec2orm')">Сделать ORM из _spec</button></section>
 </div>
-<div><div id=status>—</div><button class=sec id=stop onclick="stopJob()">Остановить</button>
+<div>
+<section><h2>Карта экстерьеров</h2>
+<div id=mapbox><canvas id=map></canvas></div>
+<div id=maptip>—</div>
+<div class=legend><span><i style="background:#3fae5a"></i>запечено, шейдер актуален</span>
+<span><i style="background:#e0902a"></i>запечено, шейдер не обновлён (нужно «Обновить шейдеры»)</span>
+<span><i style="background:#d04040"></i>нужно запечь заново</span>
+<span><i style="background:transparent;border:2px dashed #f2d74e;width:8px;height:8px"></i>выбрано для запекания</span></div>
+<div id=intstate class=hint></div>
+<div class=hint>Левая кнопка: протянуть — выбрать прямоугольник ячеек (попадает в «Прямоугольники ячеек»); щелчок по выбранному — убрать. Колесо — масштаб, правая кнопка — сдвиг.</div>
+<button class=sec onclick="loadMap(true)">Обновить карту</button> <button class=sec onclick="clearBoxes()">Снять выбор</button>
+</section>
+<div id=status>—</div><button class=sec id=stop onclick="stopJob()">Остановить</button>
 <div id=log></div></div></main>
 <script>
 const F=['cfg','out','albedo','albedo_suffix','cells','skip_existing','phys_flames','regions','boxes','grids','pad','spacing','rays','bounces','suns','hor','vc_out','vanilla_dirs','ao_out','ao_src','ao_base','ao_vanilla','ao_rays','ao_bounces','ao_maxdist','ao_replace','orm_out','alb_lift','alb_strength','alb_table_on','alb_table','material_maps'];
-let total=0;
+let total=0,wasRunning=false;
 function vals(){const o={};for(const k of F){const e=document.getElementById(k);o[k]=e.type=='checkbox'?e.checked:e.value}return o}
-async function init(){const s=await (await fetch('/settings')).json();for(const k of F){const e=document.getElementById(k);if(e.type=='checkbox')e.checked=!!s[k];else e.value=s[k]??''}poll()}
+async function init(){const s=await (await fetch('/settings')).json();for(const k of F){const e=document.getElementById(k);if(e.type=='checkbox')e.checked=!!s[k];else e.value=s[k]??''}
+document.getElementById('boxes').addEventListener('input',draw);loadMap(false);poll()}
+// ---------------- exterior map ----------------
+const M={cells:[],byKey:{},names:[],regions:[],img:null,bx:[0,0,0,0],cx:0,cy:0,sc:8,drag:null,pan:null,loaded:false};
+const STC={current:'#3fae5a',outdated:'#e0902a',broken:'#d04040',missing:'#d04040'};
+const STN={current:'шейдер актуален',outdated:'шейдер не обновлён — нужно «Обновить шейдеры»',broken:'нужно запечь заново (в шейдере нет данных запекания)',missing:'шейдер не найден — нужно запечь заново'};
+async function loadMap(force){
+ const tip=document.getElementById('maptip');tip.textContent='Загрузка карты…';
+ try{const q='/mapdata?cfg='+encodeURIComponent(document.getElementById('cfg').value)+'&out='+encodeURIComponent(document.getElementById('out').value);
+ const d=await (await fetch(q)).json();
+ if(d.error){tip.textContent='Карта: '+d.error;return}
+ M.cells=d.world.cells;M.regions=d.baked.regions;M.byKey={};
+ let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;const nm={};
+ for(const c of M.cells){M.byKey[c[0]+','+c[1]]=c;x0=Math.min(x0,c[0]);y0=Math.min(y0,c[1]);x1=Math.max(x1,c[0]);y1=Math.max(y1,c[1]);
+  if(c[2]){(nm[c[2]]=nm[c[2]]||[]).push(c)}}
+ M.names=Object.entries(nm).map(([n,a])=>[n,a.reduce((s,c)=>s+c[0],0)/a.length+0.5,a.reduce((s,c)=>s+c[1],0)/a.length+0.5,a.length]).sort((p,q)=>q[3]-p[3]);
+ M.bx=[x0,y0,x1,y1];buildImage();
+ if(!M.loaded||force){M.cx=(x0+x1+1)/2;M.cy=(y0+y1+1)/2;fit()}M.loaded=true;
+ const it=d.baked.interiors;document.getElementById('intstate').textContent='Интерьеры: '+it.current+' актуальны, '+it.outdated+' с необновлённым шейдером, '+it.broken+' нужно запечь заново.';
+ tip.textContent='—';draw()}catch(e){tip.textContent='Карта: '+e}}
+function buildImage(){const [x0,y0,x1,y1]=M.bx;const W=(x1-x0+1)*9,H=(y1-y0+1)*9;
+ const cv=document.createElement('canvas');cv.width=W;cv.height=H;const g=cv.getContext('2d');const im=g.createImageData(W,H);
+ for(const c of M.cells){if(!c[3])continue;const b=atob(c[3]);
+  for(let r=0;r<9;r++)for(let q=0;q<9;q++){let h=b.charCodeAt(r*9+q);if(h>127)h-=256;
+   const px=(c[0]-x0)*9+q,py=(y1-c[1])*9+(8-r),o=(py*W+px)*4;
+   if(h<0){const k=Math.max(0,1+h/40);im.data[o]=20+20*k;im.data[o+1]=45+35*k;im.data[o+2]=70+40*k}
+   else{const k=Math.min(1,h/90);im.data[o]=88+110*k;im.data[o+1]=96+95*k;im.data[o+2]=72+95*k}
+   im.data[o+3]=255}}
+ g.putImageData(im,0,0);M.img=cv}
+function fit(){const cv=document.getElementById('map');const [x0,y0,x1,y1]=M.bx;
+ M.sc=Math.max(2,Math.min(cv.clientWidth/(x1-x0+1),cv.clientHeight/(y1-y0+1)))}
+function toScr(x,y){const cv=document.getElementById('map');return[(x-M.cx)*M.sc+cv.width/2,(M.cy-y)*M.sc+cv.height/2]}
+function toCell(px,py){const cv=document.getElementById('map');return[Math.floor((px-cv.width/2)/M.sc+M.cx),Math.floor(M.cy-(py-cv.height/2)/M.sc)]}
+function boxes(){return document.getElementById('boxes').value.split(/\n|;/).map(t=>t.replace(/\s/g,'')).filter(t=>t).map(t=>t.split(',').map(Number)).filter(a=>a.length==4&&a.every(v=>!isNaN(v)))
+ .map(a=>[Math.min(a[0],a[2]),Math.min(a[1],a[3]),Math.max(a[0],a[2]),Math.max(a[1],a[3])])}
+function setBoxes(b){document.getElementById('boxes').value=b.map(a=>a.join(',')).join('\n');draw()}
+function clearBoxes(){setBoxes([])}
+function rect(g,a,fill,stroke,dash){const [sx,sy]=toScr(a[0],a[3]+1);const w=(a[2]-a[0]+1)*M.sc,h=(a[3]-a[1]+1)*M.sc;
+ if(fill){g.fillStyle=fill;g.fillRect(sx,sy,w,h)}g.setLineDash(dash||[]);g.lineWidth=2;g.strokeStyle=stroke;g.strokeRect(sx+1,sy+1,w-2,h-2);g.setLineDash([])}
+function draw(){const cv=document.getElementById('map');if(cv.width!=cv.clientWidth||cv.height!=cv.clientHeight){cv.width=cv.clientWidth;cv.height=cv.clientHeight}
+ const g=cv.getContext('2d');g.fillStyle='#0d1a26';g.fillRect(0,0,cv.width,cv.height);if(!M.img)return;
+ const [x0,y0,x1,y1]=M.bx;const [sx,sy]=toScr(x0,y1+1);g.imageSmoothingEnabled=M.sc<9;g.drawImage(M.img,sx,sy,(x1-x0+1)*M.sc,(y1-y0+1)*M.sc);
+ if(M.sc>=12){g.strokeStyle='rgba(0,0,0,0.18)';g.lineWidth=1;g.beginPath();
+  for(let x=x0;x<=x1+1;x++){const p=toScr(x,0)[0];g.moveTo(p,0);g.lineTo(p,cv.height)}
+  for(let y=y0;y<=y1+1;y++){const p=toScr(0,y)[1];g.moveTo(0,p);g.lineTo(cv.width,p)}g.stroke()}
+ for(const r of M.regions){const c=STC[r.state]||'#d04040';rect(g,r.cells,c+'55',c)}
+ for(const b of boxes())rect(g,b,'rgba(242,215,78,0.15)','#f2d74e',[6,4]);
+ if(M.drag&&M.drag.moved){const a=[Math.min(M.drag.a[0],M.drag.b[0]),Math.min(M.drag.a[1],M.drag.b[1]),Math.max(M.drag.a[0],M.drag.b[0]),Math.max(M.drag.a[1],M.drag.b[1])];rect(g,a,'rgba(242,215,78,0.25)','#fff',[4,3])}
+ if(M.sc>=6){g.font=(M.sc>=14?'12px':'10px')+' system-ui';g.textAlign='center';
+  const used=[];   // labels that would overlap one already drawn are left out (larger places first)
+  for(const [n,x,y] of M.names){const [px,py]=toScr(x,y);if(px<-50||py<-20||px>cv.width+50||py>cv.height+20)continue;
+   const w=g.measureText(n).width/2+3,h=8;if(used.some(u=>Math.abs(u[0]-px)<u[2]+w&&Math.abs(u[1]-py)<2*h))continue;used.push([px,py,w]);
+   g.fillStyle='rgba(0,0,0,0.6)';g.fillText(n,px+1,py+1);g.fillStyle='#f4f4f4';g.fillText(n,px,py)}}}
+function inBox(c,a){return c[0]>=a[0]&&c[0]<=a[2]&&c[1]>=a[1]&&c[1]<=a[3]}
+(function(){const cv=document.getElementById('map');
+ cv.addEventListener('contextmenu',e=>e.preventDefault());
+ cv.addEventListener('mousedown',e=>{const r=cv.getBoundingClientRect(),px=e.clientX-r.left,py=e.clientY-r.top;
+  if(e.button==2){M.pan={x:px,y:py,cx:M.cx,cy:M.cy};return}
+  if(e.button==0){const c=toCell(px,py);M.drag={a:c,b:c,moved:false}}});
+ window.addEventListener('mousemove',e=>{const r=cv.getBoundingClientRect(),px=e.clientX-r.left,py=e.clientY-r.top;
+  if(M.pan){M.cx=M.pan.cx-(px-M.pan.x)/M.sc;M.cy=M.pan.cy+(py-M.pan.y)/M.sc;draw();return}
+  const c=toCell(px,py);
+  if(M.drag){if(c[0]!=M.drag.b[0]||c[1]!=M.drag.b[1]){M.drag.b=c;M.drag.moved=true}draw()}
+  if(px>=0&&py>=0&&px<=r.width&&py<=r.height){const k=M.byKey[c[0]+','+c[1]];let t='ячейка '+c[0]+','+c[1]+(k&&k[2]?' — '+k[2]:'');
+   for(const g of M.regions)if(inBox(c,g.cells))t+=' — запечено: '+g.names[0]+', '+STN[g.state];
+   document.getElementById('maptip').textContent=t}});
+ window.addEventListener('mouseup',e=>{if(M.pan){M.pan=null;return}if(!M.drag)return;const d=M.drag;M.drag=null;
+  let b=boxes();
+  if(!d.moved){const i=b.findIndex(a=>inBox(d.a,a));if(i>=0){b.splice(i,1);setBoxes(b)}else{b.push([d.a[0],d.a[1],d.a[0],d.a[1]]);setBoxes(b)}return}
+  b.push([Math.min(d.a[0],d.b[0]),Math.min(d.a[1],d.b[1]),Math.max(d.a[0],d.b[0]),Math.max(d.a[1],d.b[1])]);setBoxes(b)});
+ cv.addEventListener('wheel',e=>{e.preventDefault();const r=cv.getBoundingClientRect(),px=e.clientX-r.left,py=e.clientY-r.top;
+  const wx=(px-cv.width/2)/M.sc+M.cx,wy=M.cy-(py-cv.height/2)/M.sc;M.sc=Math.max(2,Math.min(80,M.sc*(e.deltaY<0?1.2:1/1.2)));
+  M.cx=wx-(px-cv.width/2)/M.sc;M.cy=wy+(py-cv.height/2)/M.sc;draw()},{passive:false});
+ window.addEventListener('resize',draw)})();
 async function run(job){const r=await (await fetch('/run',{method:'POST',body:JSON.stringify({job,settings:vals()})})).json();if(r.error)alert(r.error);total=0;document.getElementById('log').textContent=''}
 async function stopJob(){await fetch('/stop',{method:'POST'})}
 async function poll(){try{const s=await (await fetch('/state?since='+total)).json();const L=document.getElementById('log');const atEnd=L.scrollTop+L.clientHeight>=L.scrollHeight-20;
@@ -253,6 +343,7 @@ if(s.total<total){L.textContent='';total=0}
 if(s.lines.length){L.textContent+=(L.textContent?'\n':'')+s.lines.join('\n');total=s.total;if(atEnd)L.scrollTop=L.scrollHeight}
 document.getElementById('status').textContent=s.running?('Идёт: '+s.job):(s.job?('Завершено: '+s.job):'Ничего не запущено');
 document.getElementById('stop').disabled=!s.running;
+if(wasRunning&&!s.running)loadMap(false);wasRunning=s.running;
 document.querySelectorAll('main button:not(#stop)').forEach(b=>b.disabled=s.running)}catch(e){}setTimeout(poll,700)}
 init();
 </script></body></html>"""
@@ -276,6 +367,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, PAGE, "text/html; charset=utf-8")
         elif self.path == "/settings":
             self._send(200, json.dumps(load_settings(), ensure_ascii=False))
+        elif self.path.startswith("/mapdata"):
+            from urllib.parse import parse_qs, urlparse
+            q = parse_qs(urlparse(self.path).query)
+            s = load_settings()
+            cfg = (q.get("cfg") or [s.get("cfg", "")])[0]
+            out = (q.get("out") or [s.get("out", "")])[0]
+            try:
+                import map_data
+                body = {"world": map_data.world(cfg), "baked": map_data.baked(out)}
+            except Exception as e:  # noqa: BLE001
+                body = {"error": f"{type(e).__name__}: {e}"}
+            self._send(200, json.dumps(body, ensure_ascii=False))
         elif self.path.startswith("/state"):
             since = 0
             if "since=" in self.path:

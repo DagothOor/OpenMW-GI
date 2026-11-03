@@ -4,3 +4,4 @@ __pycache__/
 python/
 # per-user settings of the GUI
 baker/gui_settings.json
+baker/map_cache.json
