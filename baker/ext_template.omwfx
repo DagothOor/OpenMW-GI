@@ -1272,7 +1272,11 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
         vec3 litLin = pow(max(lit, vec3(0.0)), vec3(2.2));
         vec3 hueS = sunEng / max(dot(sunEng, LW), 1e-5);
         vec3 specLin = min(specShare * dot(litLin, LW) * hueS, litLin);
-        vec3 specMul = mix(ratio, vec3(mix(1.0, Sphys, uStrength)), day);
+        // the engine drew the highlight with its own sun (sunEng); the
+        // physical sun is 'sun' (as for the diffuse light, where E / lEng
+        // does this conversion), and it is shadowed by Sphys
+        vec3 sunScale = sun / max(sunEng, vec3(1e-5));
+        vec3 specMul = mix(ratio, mix(vec3(1.0), sunScale * Sphys, uStrength), day);
         if (uDebug > 8.5)
             specMul = vec3(1.0);
         vec3 outc = pow(max((litLin - specLin) * ratio + specLin * specMul, vec3(0.0)), vec3(1.0 / 2.2));
