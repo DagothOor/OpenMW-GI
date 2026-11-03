@@ -27,6 +27,7 @@ from game import find_in_data, parse_openmw_cfg
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, "map_cache.json")
 CELL = 8192.0
+CACHE_VERSION = 2      # raise when the cached content changes
 
 
 def _scan(path, enc, cells, names):
@@ -94,7 +95,7 @@ def world(cfg_path):
     try:
         with open(CACHE, encoding="utf-8") as f:
             cached = json.load(f)
-        if cached.get("files") == files:
+        if cached.get("files") == files and cached.get("version") == CACHE_VERSION:
             return cached["world"]
     except (OSError, ValueError, KeyError):
         pass
@@ -110,7 +111,7 @@ def world(cfg_path):
                          for k, v in sorted(links.items())]}
     try:
         with open(CACHE, "w", encoding="utf-8") as f:
-            json.dump({"files": files, "world": out}, f)
+            json.dump({"version": CACHE_VERSION, "files": files, "world": out}, f)
     except OSError:
         pass
     return out
