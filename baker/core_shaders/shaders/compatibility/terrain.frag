@@ -176,7 +176,13 @@ void main()
 #if !@disableNormals && @writeNormals
     // IGI: the length of the normal carries the sun shadow (even pixels) or
     // the share of the sun highlight (odd pixels), see objects.frag
-    float igiV = mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) < 0.5 ? clamp(igiShadow, 0.0, 1.0) : igiSpecShare;
+    // igiSpecShare exists only with per pixel lighting (lighting_pbr.glsl);
+    // without it (particles, simple lighting) there is no sun highlight share
+    float igiShare = 0.0;
+#ifdef IGI_PHYSICAL_FALLOFF
+    igiShare = igiSpecShare;
+#endif
+    float igiV = mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) < 0.5 ? clamp(igiShadow, 0.0, 1.0) : igiShare;
     gl_FragData[1].xyz = viewNormal * (0.25 + 0.25 * igiV) + 0.5;
 #endif
 

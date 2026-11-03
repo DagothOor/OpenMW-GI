@@ -309,7 +309,13 @@ vec2 screenCoords = gl_FragCoord.xy / screenRes;
     // pixels with x + y even, the share of the sun highlight in the pixel's
     // light (igiSpecShare) on odd ones; the post shaders take the missing one
     // from the 4 neighbours.  The direction of the normal stays exact.
-    float igiV = mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) < 0.5 ? clamp(igiShadow, 0.0, 1.0) : igiSpecShare;
+    // igiSpecShare exists only with per pixel lighting (lighting_pbr.glsl);
+    // without it (particles, simple lighting) there is no sun highlight share
+    float igiShare = 0.0;
+#ifdef IGI_PHYSICAL_FALLOFF
+    igiShare = igiSpecShare;
+#endif
+    float igiV = mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) < 0.5 ? clamp(igiShadow, 0.0, 1.0) : igiShare;
 #if @alphaFunc != 519
     gl_FragData[1].xyz = viewNormal * (0.11 + 0.1 * igiV) + 0.5;
 #else

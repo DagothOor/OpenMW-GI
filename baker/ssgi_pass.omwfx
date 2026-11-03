@@ -16,8 +16,6 @@ uniform_float uSSGI {
     description = "Screen space indirect light from nearby surfaces, only at scales below the probe spacing (set from the game: Options, Scripts, InteriorGI).";
 }
 
-// near field indirect light: rgb = irradiance from nearby surfaces, a = share
-// of the hemisphere not covered by them (ambient occlusion)
 render_target @CMRT@_gi {
     width_ratio = 1.0;
     height_ratio = 1.0;
@@ -29,8 +27,6 @@ render_target @CMRT@_gi {
     clear_color = vec4(0.0, 0.0, 0.0, 1.0);
 }
 
-// the finished frame of the main pass, kept until the next frame: the light
-// that nearby surfaces send (rgb as on screen, a = view depth, 0 = none)
 render_target @CMRT@_fin {
     width_ratio = 1.0;
     height_ratio = 1.0;
@@ -43,6 +39,13 @@ render_target @CMRT@_fin {
 }
 
 fragment ssgi(target=@CMRT@_gi, rt1=@CMRT@_fin) {
+    // (Comments only inside code blocks: the OMWFX parser of OpenMW does not
+    // skip them between blocks.)
+    // @CMRT@_gi: near field indirect light, rgb = irradiance from nearby
+    // surfaces, a = share of the hemisphere not covered by them (occlusion).
+    // @CMRT@_fin: the finished frame of the main pass, kept until the next
+    // frame: the light that nearby surfaces send (rgb as on screen, a = view
+    // depth, 0 = none).
     // Near field indirect light (horizon based, Mayaux 2018 / Jimenez 2016).
     // The baked probes hold the light from everything around, but only at the
     // probe spacing: a corner, a crate on the floor, a character are below
