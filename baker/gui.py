@@ -37,6 +37,8 @@ DEFAULTS = {
     "alb_table_on": True, "alb_table": os.path.join(HERE, "albedo_table.csv"),
     "material_maps": "off",
     "int_area": False,
+    "game": r"D:\SteamLibrary\steamapps\common\Morrowind",
+    "game_maps": "spec",
 }
 
 
@@ -115,6 +117,9 @@ def build_command(job, s):
         if s.get("ao_replace"):
             cmd.append("--replace-paint")
         return cmd
+    if job == "game_maps":
+        return py + [os.path.join(HERE, "material_mode.py"), "--cfg", s["cfg"], "--game", s["game"],
+                     "--mode", s.get("game_maps") or "spec"]
     if job == "spec2orm":
         return py + [os.path.join(HERE, "spec2orm.py"), "--cfg", s["cfg"], "--out", s["orm_out"]]
     raise ValueError(job)
@@ -211,7 +216,7 @@ button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:
 <div class=row><div><label>Сила кривой: среднее → сила × √среднего</label><input type=text id=alb_strength></div>
 <div><label>Карты материалов</label><select id=material_maps>
 <option value=off>откл.</option><option value=orm>ORM (_orm: металл без диффузного отражения)</option>
-<option value=gloss>glossiness (_spec OpenMW: доля блика)</option></select></div></div></section>
+<option value=gloss>_spec OpenMW (доля блика как в обычном OpenMW)</option></select></div></div></section>
 
 <section><h2>Интерьеры</h2>
 <label>Маски ячеек через ; (balmora*;vivec*), * — вся игра</label><input type=text id=cells>
@@ -251,6 +256,12 @@ button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:
 <div class=hint>Дальность 64 — половина шага проб: дальнее затенение уже в пробах.</div></section>
 
 <section><h2>Текстуры</h2>
+<label>Папка игры (с openmw.exe и resources)</label><input type=text id=game>
+<label>Карты материалов в игре</label><select id=game_maps>
+<option value=spec>_spec OpenMW (RGB сила блика, альфа блеск) — блик как в обычном OpenMW</option>
+<option value=orm>ORM (_orm: R затенение, G шероховатость, B металл)</option></select>
+<button onclick="run('game_maps')">Применить в игре</button>
+<div class=hint>Меняет «specular map pattern» в settings.cfg и чтение карт в шейдере игры. Игра должна быть закрыта: при выходе она перезаписывает settings.cfg. Для ORM текстуры без _orm остаются без карт: их делает кнопка ниже.</div>
 <label>spec2orm: куда писать</label><input type=text id=orm_out>
 <button onclick="run('spec2orm')">Сделать ORM из _spec</button></section>
 </div>
@@ -270,7 +281,7 @@ button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:
 <div id=status>—</div><button class=sec id=stop onclick="stopJob()">Остановить</button>
 <div id=log></div></div></main>
 <script>
-const F=['cfg','out','albedo','albedo_suffix','cells','skip_existing','phys_flames','regions','boxes','grids','pad','spacing','rays','bounces','suns','hor','vc_out','vanilla_dirs','ao_out','ao_src','ao_base','ao_vanilla','ao_rays','ao_bounces','ao_maxdist','ao_replace','orm_out','alb_lift','alb_strength','alb_table_on','alb_table','material_maps','int_area'];
+const F=['cfg','out','albedo','albedo_suffix','cells','skip_existing','phys_flames','regions','boxes','grids','pad','spacing','rays','bounces','suns','hor','vc_out','vanilla_dirs','ao_out','ao_src','ao_base','ao_vanilla','ao_rays','ao_bounces','ao_maxdist','ao_replace','orm_out','alb_lift','alb_strength','alb_table_on','alb_table','material_maps','int_area','game','game_maps'];
 let total=0,wasRunning=false;
 function vals(){const o={};for(const k of F){const e=document.getElementById(k);o[k]=e.type=='checkbox'?e.checked:e.value}return o}
 async function init(){const s=await (await fetch('/settings')).json();for(const k of F){const e=document.getElementById(k);if(e.type=='checkbox')e.checked=!!s[k];else e.value=s[k]??''}

@@ -156,6 +156,9 @@
 // buffer on every other pixel (checkerboard, see objects.frag).
 vec3 igiSunSpec = vec3(0.0);
 float igiSpecShare = 0.0;
+// IGI: reflectance at grazing angles; < 0 = Fresnel (1 + specular tint),
+// >= 0 = this value at all angles (OpenMW _spec maps, see specMapToPBR)
+float igiF90 = -1.0;
 // IGI: reflectance of the ground for outdoor ambient light
 #define IGI_GROUND_ALBEDO 0.2
 // IGI: 1 = _spec maps are in the OpenMW/Morrowind format (RGB specular colour,
@@ -803,6 +806,12 @@ vec3 doLightingPBR(float alpha, vec3 diffuseColor, vec3 diffuseVertexColor, vec3
     
     vec3 f90 = vec3(1.0) + specularTint;
     vec3 f0 = vec3(f0_scalar) * f90;
+    if (igiF90 >= 0.0)
+    {
+        // IGI: OpenMW _spec map: vanilla's highlight, no Fresnel
+        f0 = vec3(f0_scalar);
+        f90 = vec3(igiF90);
+    }
     
     // should be:
     //f0 = mix(f0, max(f0, diffuseColor), metallicity);
@@ -944,14 +953,20 @@ void specMapToPBR(vec4 specTex, out float metallicity, out float roughness, out 
     f0_scalar = 0.04;   // non-metal part; metals take F0 from the albedo
     return;
 #else
-    // IGI: _spec maps in the OpenMW format, read as they are:
-    // RGB = specular reflectance F0 (mean of the channels), alpha =
-    // Blinn-Phong exponent / 255; exponent n -> GGX alpha = sqrt(2 / (n + 2))
-    // (the usual conversion).  No metal, no AO channel in this format.
+    // IGI: _spec maps in the OpenMW format: RGB = strength ks of the
+    // highlight, alpha = Blinn-Phong exponent n / 255 (a map without alpha
+    // reads as n = 255).  Vanilla OpenMW draws ks * (N.H)^n * light: not
+    // normalised, no Fresnel.  The same lobe in GGX: alpha = sqrt(2 / (n + 2)),
+    // its peak is (n + 2) / 8 times the reflectance (with the PI of this
+    // lighting), so the reflectance that gives vanilla's highlight is
+    // 8 ks / (n + 2), and it stays the same at all angles (igiF90).
+    // No metal, no AO channel in this format.
     metallicity = 0.0;
     ao = 1.0;
-    f0_scalar = clamp(dot(specTex.rgb, vec3(1.0 / 3.0)), 0.0, 1.0);
-    roughness = max(sqrt(2.0 / (specTex.a * 255.0 + 2.0)), PBR_MAT_ROUGHNESS_FLOOR);
+    float n = specTex.a * 255.0;
+    f0_scalar = clamp(dot(specTex.rgb, vec3(1.0 / 3.0)) * 8.0 / (n + 2.0), 0.0, 1.0);
+    igiF90 = f0_scalar;
+    roughness = max(sqrt(2.0 / (n + 2.0)), PBR_MAT_ROUGHNESS_FLOOR);
     return;
 #endif
 #endif

@@ -90,7 +90,10 @@ def material_factor(img, mode):
     if mode == "orm":
         return 1.0 - np.clip(img[..., 2], 0.0, 1.0)
     if mode == "gloss":
-        f0 = np.clip(img[..., :3].mean(-1), 0.0, 1.0)
+        # OpenMW _spec: reflectance of vanilla's highlight, 8 ks / (n + 2),
+        # n = alpha * 255 (as lighting_pbr.glsl, specMapToPBR)
+        n = np.clip(img[..., 3], 0.0, 1.0) * 255.0
+        f0 = np.clip(img[..., :3].mean(-1) * 8.0 / (n + 2.0), 0.0, 1.0)
         return 1.0 - (f0 + (1.0 - f0) / 21.0)
     return np.ones(img.shape[:2], np.float32)
 
