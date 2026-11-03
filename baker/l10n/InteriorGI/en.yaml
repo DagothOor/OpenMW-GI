@@ -10,7 +10,7 @@ horizonDescription: "0 = off, 1 = beyond the engine's shadows (near: the engine'
 shadowDistanceName: "Engine shadow distance"
 shadowDistanceDescription: "Must equal [Shadows] maximum shadow map distance in settings.cfg. Farther, the horizon maps give the shadows."
 ssaoName: "Occlusion of small details (screen space AO)"
-ssaoDescription: "Darkens corners, gaps and the space under objects smaller than the bake spacing (outdoors within 64 units, indoors 32). Acts on scattered and bounced light only, not on direct light."
+ssaoDescription: "Darkens corners, gaps and the space under objects smaller than the bake spacing (within two probe spacings: indoors 128 units, outdoors 256; the farther, the larger the share the probes already hold). Acts on scattered and bounced light only, not on direct light."
 ssgiName: "Light bounced from nearby surfaces"
 ssgiDescription: "Light reflected by the nearest surfaces (within the same distance), taken from the previous frame on screen. It replaces the baked light only on the part of the sky these surfaces cover, so it is not counted twice. Works for what was not baked too: characters, moved objects."
 debugViewName: "Debug view"
