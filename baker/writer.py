@@ -176,7 +176,15 @@ def shader_name(cell_name):
 SHADER_TEMPLATE = open(os.path.join(HERE, "shader_template.omwfx"), encoding="utf-8").read()
 FLICKER_PASS = open(os.path.join(HERE, "flicker_pass.omwfx"), encoding="utf-8").read()
 # near field indirect light (ssgi + out passes), shared by both templates
-SSGI_PASS = open(os.path.join(HERE, "ssgi_pass.omwfx"), encoding="utf-8").read()
+# debug readout (font and labels, made by make_readout.py), used by the out pass and igi_exposure
+READOUT = open(os.path.join(HERE, "readout.glsl"), encoding="utf-8").read()
+SSGI_PASS = open(os.path.join(HERE, "ssgi_pass.omwfx"), encoding="utf-8").read().replace("@READOUT@", READOUT)
+
+
+def exposure_text():
+    """igi_exposure.omwfx with the readout code filled in"""
+    with open(os.path.join(HERE, "exposure.omwfx"), encoding="utf-8") as src:
+        return src.read().replace("@READOUT@", READOUT)
 FLICKER_TEMPLATE = open(os.path.join(HERE, "flicker_template.omwfx"), encoding="utf-8").read()
 FLICKER_SHADER = "igi_flicker"
 
@@ -361,10 +369,8 @@ def write_lua(out_dir, mapping, records=None):
     # eye adaptation, used everywhere (static file)
     sh_dir = os.path.join(out_dir, "shaders")
     os.makedirs(sh_dir, exist_ok=True)
-    with open(os.path.join(HERE, "exposure.omwfx"), encoding="utf-8") as src:
-        exp_src = src.read()
     with open(os.path.join(sh_dir, "igi_exposure.omwfx"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(exp_src)
+        f.write(exposure_text())
     write_exterior_default(out_dir)
     with open(os.path.join(HERE, "player.lua"), encoding="utf-8") as src:
         player = src.read()

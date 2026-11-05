@@ -148,10 +148,10 @@ uniform_float uMoonLight {
 uniform_float uDebug {
     default = 0.0;
     min = 0.0;
-    max = 12.0;
+    max = 13.0;
     step = 1.0;
     static = false;
-    description = "Diagnostic view, set from the game (Options, Scripts, InteriorGI, list with names). 0 normal, 1 sun visibility, 2 engine shadow map, 3 screen space sun shadow, 4 factor on the engine light (+-2 EV), 5 baked bounce, 6 baked sky visibility, 7 probe coverage, 8 lamps, 9 engine light only, 10 indirect light only, 11 near field occlusion, 12 near field light.";
+    description = "Diagnostic view, set from the game (Options, Scripts, InteriorGI, list with names). 0 normal, 1 sun visibility, 2 engine shadow map, 3 screen space sun shadow, 4 factor on the engine light (+-2 EV), 5 baked bounce, 6 baked sky visibility, 7 probe coverage, 8 lamps, 9 engine light only, 10 indirect light only, 11 near field occlusion, 12 near field light, 13 shares of the light (red direct, green baked indirect, blue screen GI).";
 }
 
 uniform_float uStrength {
@@ -899,14 +899,19 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
 
     void main()
     {
-        vec4 scene = omw_GetLastShader(omw_TexCoord);
-        omw_FragColor = vec4(scene.rgb, 0.0);   // a = view depth of a finished pixel (ssgi), 0 = none
+        // Debug readout (uReadout): the first three pixels of the bottom row
+        // compute the pixel at the centre of the view and store its terms
+        // instead of a colour (read by the out pass); -99 = no data there.
+        float probe = (uReadout > 0.5 && gl_FragCoord.y < 1.0 && gl_FragCoord.x < 3.0) ? floor(gl_FragCoord.x) : -1.0;
+        vec2 uv = probe >= 0.0 ? vec2(0.5) : omw_TexCoord;
+        vec4 scene = omw_GetLastShader(uv);
+        omw_FragColor = probe >= 0.0 ? vec4(-99.0) : vec4(scene.rgb, 0.0);   // a = view depth of a finished pixel (ssgi), 0 = none
 #if !OMW_NORMALS
         return;
 #endif
-        if (omw_GetDepth(omw_TexCoord) >= 0.999999)
+        if (omw_GetDepth(uv) >= 0.999999)
             return;
-        vec3 Nraw = omw_GetNormalsWorldSpace(omw_TexCoord);
+        vec3 Nraw = omw_GetNormalsWorldSpace(uv);
         float nl = length(Nraw);
         // NOTE: for leaves/grass in shadow (S = 0), the core shader encodes
         // nl = 0.22, which after 8-bit quantization in the normals buffer can
@@ -919,16 +924,16 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
         // core shaders in the normal length, alternating (see igiOdd)
         bool leaf = nl < 0.46;
         float vOwn = igiValue(nl);
-        float vOther = igiOther(omw_TexCoord, omw_GetLinearDepth(omw_TexCoord), leaf);
-        bool oddPx = igiOdd(omw_TexCoord) > 0.5;
+        float vOther = igiOther(uv, omw_GetLinearDepth(uv), leaf);
+        bool oddPx = igiOdd(uv) > 0.5;
         float S = oddPx ? (vOther >= 0.0 ? vOther : 1.0) : vOwn;
         float specShare = oddPx ? vOwn : max(vOther, 0.0);
-        vec3 P = omw_GetWorldPosFromUV(omw_TexCoord);
-        vec4 cm = cmaskFiltered(omw_TexCoord);   // x: sun, y: lamps (screen space shadows), z: occluder distance, w: found
-        vec4 gi = giFiltered(omw_TexCoord);      // near field: rgb light, a occlusion
+        vec3 P = omw_GetWorldPosFromUV(uv);
+        vec4 cm = cmaskFiltered(uv);   // x: sun, y: lamps (screen space shadows), z: occluder distance, w: found
+        vec4 gi = giFiltered(uv);      // near field: rgb light, a occlusion
         bool outside = !GLOBAL && (any(lessThan(P.xy, GRID_ORIGIN.xy)) || any(greaterThan(P.xy, GRID_ORIGIN.xy + (GRID_DIMS.xy - 1.0) * GRID_SPACING)));
 
-        float fog = omw_EstimateFogCoverageFromUV(omw_TexCoord);
+        float fog = omw_EstimateFogCoverageFromUV(uv);
         if (fog > 0.98)
             return;
         vec3 lit = (scene.rgb - fog * (omw.fogColor.rgb * IGI_HEADROOM)) / (1.0 - fog);
@@ -1133,7 +1138,10 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
         // is the only sunlight there is (design doc 3.4)
         // near field (ssgi pass): the share of the hemisphere covered by
         // nearby surfaces loses its baked indirect light and gets theirs
-        vec3 E = (Asky * (vsky + bsky) + sun * bsun) * gi.a + gi.rgb + sun * csE * Sphys + lampsPhys;
+        // terms, joined after the moons: baked indirect (sky and bounces, before
+        // the screen AO), direct (sun or moons with their shadows, lamps)
+        vec3 eBakeRaw = Asky * (vsky + bsky) + sun * bsun;
+        vec3 eDir = sun * csE * Sphys + lampsPhys;
 
         // Night: the engine still lights the scene with its "sun", running back
         // along the sun's arc, wherever the moons are and even with no moon in
@@ -1179,12 +1187,58 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
                 cS = (cS + tl * max(-dot(N, dS), 0.0)) / (1.0 + tl);
             }
             vec3 moonCol = sunEng * uMoonLight;
-            vec3 Emoon = (Asky * (vsky + bsky) + moonCol * (bsun * (wM + wS))) * gi.a + gi.rgb
-                       + moonCol * (wM * cM * vM + wS * cS * vS) + lampsPhys;
-            E = mix(Emoon, E, day);
+            vec3 bakeMoon = Asky * (vsky + bsky) + moonCol * (bsun * (wM + wS));
+            vec3 dirMoon = moonCol * (wM * cM * vM + wS * cS * vS) + lampsPhys;
+            eBakeRaw = mix(bakeMoon, eBakeRaw, day);
+            eDir = mix(dirMoon, eDir, day);
         }
+        vec3 eBake = eBakeRaw * gi.a;   // after the screen AO
+        vec3 eNear = gi.rgb;            // screen GI
+        // split screen (debug): the left half without one term
+        bool splitLeft = uSplit > 0.5 && uSplit < 6.5 && probe < 0.0 && gl_FragCoord.x < 0.5 * omw.resolution.x;
+        if (splitLeft)
+        {
+            if (uSplit < 1.5)
+            {   // 1: without screen AO and GI
+                eBake = eBakeRaw;
+                eNear = vec3(0.0);
+            }
+            else if (uSplit < 2.5)
+                eNear = vec3(0.0);       // 2: without screen GI
+            else if (uSplit < 3.5)
+                eBake = eBakeRaw;        // 3: without screen AO
+            else if (uSplit < 4.5)
+                eBake = vec3(0.0);       // 4: without baked indirect light
+            else if (uSplit < 5.5)
+                eDir = vec3(0.0);        // 5: without direct light
+        }
+        vec3 E = eDir + eBake + eNear;
         vec3 ratio = mix(vec3(1.0), clamp(E / lEng, 0.0, 16.0), uStrength);
+        if (splitLeft && uSplit > 5.5)
+            ratio = vec3(1.0);           // 6: engine lighting only
         vec3 factor = pow(ratio, vec3(1.0 / 2.2));
+        // terms of this pixel as luminance (readout and view 13)
+        float yDir = dot(eDir, LW);
+        float yBake = dot(eBake, LW);
+        float yNear = dot(eNear, LW);
+        float yTot = max(yDir + yBake + yNear, 1e-9);
+        if (probe >= 0.0)
+        {   // light as EV (log2 of linear light), shares in %
+            if (probe < 0.5)
+                omw_FragColor = vec4(log2(max(yDir, 1e-9)), log2(max(dot(eBakeRaw, LW), 1e-9)), gi.a, log2(max(yNear, 1e-9)));
+            else if (probe < 1.5)
+                omw_FragColor = vec4(log2(yTot), log2(max(dot(lEng, LW), 1e-9)), log2(yTot / max(dot(lEng, LW), 1e-9)),
+                                     log2(max(dot(lampsPhys, LW), 1e-9)));
+            else
+                omw_FragColor = vec4(100.0 * yDir / yTot, 100.0 * yBake / yTot, 100.0 * yNear / yTot, 1.0);
+            return;
+        }
+        if (uDebug > 12.5)
+        {   // 13: shares of the light: red direct, green baked indirect (after
+            // the screen AO), blue screen GI; brightness = all the light
+            omw_FragColor.rgb = vec3(yDir, yBake, yNear) / yTot * pow(yTot, 1.0 / 2.2) * IGI_HEADROOM;
+            return;
+        }
         if (uDebug > 0.5)
         {
             if (uDebug > 10.5)
@@ -1277,7 +1331,7 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
         // does this conversion), and it is shadowed by Sphys
         vec3 sunScale = sun / max(sunEng, vec3(1e-5));
         vec3 specMul = mix(ratio, mix(vec3(1.0), sunScale * Sphys, uStrength), day);
-        if (uDebug > 8.5)
+        if (uDebug > 8.5 || (splitLeft && uSplit > 5.5))
             specMul = vec3(1.0);
         vec3 outc = pow(max((litLin - specLin) * ratio + specLin * specMul, vec3(0.0)), vec3(1.0 / 2.2));
         omw_FragColor.rgb = mix(outc, (omw.fogColor.rgb * IGI_HEADROOM), fog) + vec3((fract(52.9829189 * fract(dot(gl_FragCoord.xy + 5.588238 * mod(floor(omw.simulationTime * 60.0), 64.0), vec2(0.06711056, 0.00583715)))) + fract(52.9829189 * fract(dot(gl_FragCoord.yx + 5.588238 * mod(floor(omw.simulationTime * 60.0), 64.0), vec2(0.06711056, 0.00583715)))) - 1.0) / 255.0);  // dither, new pattern every frame

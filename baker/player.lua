@@ -55,10 +55,18 @@ I.Settings.registerGroup {
           description = 'ssaoDescription' },
         { key = 'ssgi', renderer = 'checkbox', default = true, name = 'ssgiName',
           description = 'ssgiDescription' },
+        { key = 'exposureLock', renderer = 'checkbox', default = false, name = 'exposureLockName',
+          description = 'exposureLockDescription' },
+        { key = 'readout', renderer = 'checkbox', default = false, name = 'readoutName',
+          description = 'readoutDescription' },
+        { key = 'split', renderer = 'select', default = 'splitOff', name = 'splitName',
+          description = 'splitDescription',
+          argument = { l10n = 'InteriorGI', items = {
+              'splitOff', 'splitNear', 'splitGI', 'splitAO', 'splitBake', 'splitDirect', 'splitEngine', 'splitLut' } } },
         { key = 'debugMode', renderer = 'select', default = 'dbgOff', name = 'debugViewName',
           description = 'debugViewDescription',
           argument = { l10n = 'InteriorGI', items = {
-              'dbgOff', 'dbgEngine', 'dbgFactor', 'dbgIndirect', 'dbgBounce', 'dbgAO', 'dbgNear',
+              'dbgOff', 'dbgShares', 'dbgEngine', 'dbgFactor', 'dbgIndirect', 'dbgBounce', 'dbgAO', 'dbgNear',
               'dbgExtSun', 'dbgExtShadowMap', 'dbgExtScreen', 'dbgExtSky', 'dbgExtProbes', 'dbgExtLamps',
               'dbgIntLamps', 'dbgIntLamp0', 'dbgIntLamp0Bright', 'dbgIntLamp0Depth', 'dbgIntDirect', 'dbgIntUnbaked' } } },
     },
@@ -68,13 +76,19 @@ local settings = storage.playerSection('SettingsInteriorGI')
 -- debug view: list item -> uDebug in exteriors, in interiors (0 = normal
 -- picture where the view does not exist)
 local DEBUG = {
-    dbgOff = { 0, 0 }, dbgEngine = { 9, 9 }, dbgFactor = { 4, 4 }, dbgIndirect = { 10, 10 },
+    dbgOff = { 0, 0 }, dbgShares = { 13, 13 }, dbgEngine = { 9, 9 }, dbgFactor = { 4, 4 }, dbgIndirect = { 10, 10 },
     dbgBounce = { 5, 5 }, dbgAO = { 11, 11 }, dbgNear = { 12, 12 },
     dbgExtSun = { 1, 0 }, dbgExtShadowMap = { 2, 0 }, dbgExtScreen = { 3, 0 }, dbgExtSky = { 6, 0 },
     dbgExtProbes = { 7, 0 }, dbgExtLamps = { 8, 0 },
     dbgIntLamps = { 0, 1 }, dbgIntLamp0 = { 0, 2 }, dbgIntLamp0Bright = { 0, 3 }, dbgIntLamp0Depth = { 0, 6 },
     dbgIntDirect = { 0, 7 }, dbgIntUnbaked = { 0, 8 },
 }
+-- split screen: list item -> uSplit of the cell shaders (7 = colour grade, igi_exposure)
+local SPLIT = { splitOff = 0, splitNear = 1, splitGI = 2, splitAO = 3, splitBake = 4, splitDirect = 5,
+    splitEngine = 6, splitLut = 7 }
+local function splitValue()
+    return SPLIT[settings:get('split') or 'splitOff'] or 0
+end
 local function debugValue(isExt)
     local d = DEBUG[settings:get('debugMode') or 'dbgOff'] or DEBUG.dbgOff
     return isExt and d[1] or d[2]
@@ -172,6 +186,16 @@ local function collect()
     return arr
 end
 
+-- debug settings of igi_exposure
+local function applyExposure()
+    if not exposure then
+        return
+    end
+    pcall(exposure.setFloat, exposure, 'uLock', settings:get('exposureLock') and 1 or 0)
+    pcall(exposure.setFloat, exposure, 'uReadout', settings:get('readout') and 1 or 0)
+    pcall(exposure.setFloat, exposure, 'uLutDebug', splitValue() == 7 and 1 or 0)
+end
+
 -- eye adaptation stays on everywhere, after the baked lighting
 local function ensureExposure()
     if not EYE_ADAPTATION or exposure ~= nil then
@@ -187,10 +211,12 @@ local function ensureExposure()
         shader:enable(0)
     end
     exposure = shader
+    applyExposure()
 end
 
 -- the settings into the active shader
 local function applySettings()
+    applyExposure()
     if current == nil then
         return
     end
@@ -203,12 +229,16 @@ local function applySettings()
         pcall(current.setFloat, current, 'uDebug', debugValue(true))
         pcall(current.setFloat, current, 'uSSAO', onOff('ssao'))
         pcall(current.setFloat, current, 'uSSGI', onOff('ssgi'))
+        pcall(current.setFloat, current, 'uReadout', settings:get('readout') and 1 or 0)
+        pcall(current.setFloat, current, 'uSplit', splitValue())
     else
         pcall(current.setFloat, current, 'uContactLength', settings:get('contactLamps') or 32)
         pcall(current.setFloat, current, 'uContactThickness', 12)
         pcall(current.setFloat, current, 'uDebug', debugValue(false))
         pcall(current.setFloat, current, 'uSSAO', onOff('ssao'))
         pcall(current.setFloat, current, 'uSSGI', onOff('ssgi'))
+        pcall(current.setFloat, current, 'uReadout', settings:get('readout') and 1 or 0)
+        pcall(current.setFloat, current, 'uSplit', splitValue())
     end
 end
 settings:subscribe(async:callback(function() applySettings() end))

@@ -16,6 +16,24 @@ uniform_float uSSGI {
     description = "Screen space indirect light from nearby surfaces, only at scales below the probe spacing (set from the game: Options, Scripts, InteriorGI).";
 }
 
+uniform_float uReadout {
+    default = 0.0;
+    min = 0.0;
+    max = 1.0;
+    step = 1.0;
+    static = false;
+    description = "Debug: numbers for the pixel at the centre of the view, top left (set from the game: Options, Scripts, InteriorGI).";
+}
+
+uniform_float uSplit {
+    default = 0.0;
+    min = 0.0;
+    max = 7.0;
+    step = 1.0;
+    static = false;
+    description = "Debug: left half of the screen without one term (set from the game). 1 screen AO and GI, 2 screen GI, 3 screen AO, 4 baked indirect light, 5 direct light, 6 everything (engine lighting only), 7 colour grade (igi_exposure).";
+}
+
 render_target @CMRT@_gi {
     width_ratio = 0.5;
     height_ratio = 0.5;
@@ -160,11 +178,52 @@ fragment ssgi(target=@CMRT@_gi, rt1=@CMRT@_fin) {
 
 fragment out(rt1=@CMRT@_fin) {
     // the main pass draws into @CMRT@_fin (kept for the next frame's ssgi
-    // pass); this copies it to the screen
+    // pass); this copies it to the screen.
+    // Debug readout (uReadout): the first three pixels of the bottom row of
+    // @CMRT@_fin hold the terms of the pixel at the centre of the view
+    // (computed there by the main pass, see "probe"); they are drawn as a
+    // panel at the top left, rows 0..10.  igi_exposure draws rows 12..17 and
+    // passes this panel through unchanged (white text on black).
     omw_In vec2 omw_TexCoord;
+
+@READOUT@
+
+    float roValue(float row)
+    {
+        vec2 r = omw.rcpResolution;
+        vec4 v0 = omw_Texture2D(@CMRT@_fin, vec2(0.5, 0.5) * r);
+        vec4 v1 = omw_Texture2D(@CMRT@_fin, vec2(1.5, 0.5) * r);
+        vec4 v2 = omw_Texture2D(@CMRT@_fin, vec2(2.5, 0.5) * r);
+        if (row < 0.5) return v0.r;
+        if (row < 1.5) return v0.g;
+        if (row < 2.5) return v0.b;
+        if (row < 3.5) return v0.a;
+        if (row < 4.5) return v1.r;
+        if (row < 5.5) return v1.g;
+        if (row < 6.5) return v1.b;
+        if (row < 7.5) return v1.a;
+        if (row < 8.5) return v2.r;
+        if (row < 9.5) return v2.g;
+        return v2.b;
+    }
 
     void main()
     {
-        omw_FragColor = vec4(omw_Texture2D(@CMRT@_fin, omw_TexCoord).rgb, 1.0);
+        vec3 c = omw_Texture2D(@CMRT@_fin, omw_TexCoord).rgb;
+        if (uSplit > 0.5 && abs(gl_FragCoord.x - 0.5 * omw.resolution.x) < 1.0)
+            c = vec3(1.0, 1.0, 0.0);   // the dividing line of the split screen
+        if (uReadout > 0.5)
+        {
+            if (gl_FragCoord.y < 1.0 && gl_FragCoord.x < 3.0)   // the probe pixels: hide them
+                c = omw_Texture2D(@CMRT@_fin, omw_TexCoord + vec2(0.0, omw.rcpResolution.y)).rgb;
+            vec2 p = vec2(gl_FragCoord.x, omw.resolution.y - gl_FragCoord.y) - vec2(IGI_RO_X, IGI_RO_Y);
+            if (p.x > -6.0 && p.x < IGI_RO_W + 6.0 && p.y > -6.0 && p.y < 11.0 * IGI_RO_LINE + 6.0)
+            {
+                float row = floor(p.y / IGI_RO_LINE);
+                bool inText = p.x >= 0.0 && p.y >= 0.0 && row < 10.5;
+                c = vec3(inText ? igiReadoutText(p, row, roValue(row)) : 0.0);
+            }
+        }
+        omw_FragColor = vec4(c, 1.0);
     }
 }

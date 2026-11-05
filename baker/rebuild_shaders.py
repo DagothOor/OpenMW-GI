@@ -166,7 +166,8 @@ def main():
     if not args.dry_run:
         writer.write_flicker_shader(args.out)
         writer.write_exterior_default(args.out)
-        shutil.copyfile(os.path.join(HERE, "exposure.omwfx"), os.path.join(sh_dir, "igi_exposure.omwfx"))
+        with open(os.path.join(sh_dir, "igi_exposure.omwfx"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(writer.exposure_text())
         writer.write_scripts(args.out)
         writer.copy_l10n(args.out)
         full = writer.write_cells(args.out, {})

@@ -182,8 +182,17 @@ uniform_float uLutDebug {
     min = 0.0;
     max = 2.0;
     step = 1.0;
-    static = true;
-    description = "Debug: 1 = left half of the screen without the colour grade, right half with it; 2 = show which LUT is used (red day, green evening, blue night, white interior).";
+    static = false;
+    description = "Debug: 1 = left half of the screen without the colour grade, right half with it; 2 = show which LUT is used (red day, green evening, blue night, white interior). Set from the game (split screen).";
+}
+
+uniform_float uReadout {
+    default = 0.0;
+    min = 0.0;
+    max = 1.0;
+    step = 1.0;
+    static = false;
+    description = "Debug: numbers of the eye adaptation for the centre of the view (rows 12..18 of the panel at the top left); the panel of the cell shader (rows 0..10) is passed through unchanged. Set from the game.";
 }
 
 uniform_float uHeadroomEV {
@@ -220,6 +229,15 @@ uniform_float uSpeedDarken {
     step = 0.05;
     static = true;
     description = "Adaptation speed when the view gets brighter (1/seconds). The eye darkens fast.";
+}
+
+uniform_float uLock {
+    default = 0.0;
+    min = 0.0;
+    max = 1.0;
+    step = 1.0;
+    static = false;
+    description = "1 = exposure and white balance stay as they are now (set from the game: Options, Scripts, InteriorGI). For comparing views and settings at the same exposure.";
 }
 
 uniform_float uSpeedBrighten {
@@ -281,6 +299,8 @@ fragment adapt(target=igiAdapt, rt1=igiLum, blend=(add, src_alpha, one_minus_src
         float target = clamp(diff * amount, uMinEV, uMaxEV);
         float speed = target < cur ? uSpeedDarken : uSpeedBrighten;
         float k = 1.0 - exp(-max(omw.deltaSimulationTime, 0.0) * speed);
+        if (uLock > 0.5)
+            k = 0.0;   // locked: the render target keeps last frame's value
         omw_FragColor = vec4(target, avgLog, 0.0, k);
     }
 }
@@ -327,11 +347,15 @@ fragment white(target=igiWhite, rt1=igiCol, blend=(add, src_alpha, one_minus_src
         wTarget /= dot(wTarget, vec3(0.2126, 0.7152, 0.0722));
         w = mix(vec3(1.0), wTarget, warm);
         float k = 1.0 - exp(-max(omw.deltaSimulationTime, 0.0) * 0.7);
+        if (uLock > 0.5)
+            k = 0.0;
         omw_FragColor = vec4(clamp(w, vec3(0.05), vec3(20.0)), k);
     }
 }
 
 fragment main(rt1=igiAdapt, rt2=igiWhite) {
+@READOUT@
+
     // step 4: exposure in linear light and a global tone curve.  The curve is
     // the same for every pixel and only rises with brightness, so the order
     // of brightness is kept: ground in shade stays darker than the sky, as
@@ -343,6 +367,35 @@ fragment main(rt1=igiAdapt, rt2=igiWhite) {
     void main()
     {
         vec4 c = omw_GetLastShader(omw_TexCoord);
+        if (uReadout > 0.5)
+        {
+            // debug readout: the cell shader's panel (rows 0..10, white on
+            // black) unchanged, then rows 12..18 of this pass
+            vec2 p = vec2(gl_FragCoord.x, omw.resolution.y - gl_FragCoord.y) - vec2(IGI_RO_X, IGI_RO_Y);
+            if (p.x > -6.0 && p.x < IGI_RO_W + 6.0 && p.y > -6.0 && p.y < 19.0 * IGI_RO_LINE + 6.0)
+            {
+                float row = floor(p.y / IGI_RO_LINE);
+                if (p.y < 11.0 * IGI_RO_LINE + 3.0)
+                {
+                    omw_FragColor = c;
+                    return;
+                }
+                vec4 a = omw_Texture2D(igiAdapt, vec2(0.5, 0.5));
+                vec3 ci = pow(max(omw_GetLastShader(vec2(0.5)).rgb * exp2(uHeadroomEV / 2.2), vec3(0.0)), vec3(2.2));
+                float yc = log2(max(dot(ci, vec3(0.2126, 0.7152, 0.0722)), 1e-9));
+                float v = 0.0;
+                if (row < 12.5) v = a.r + uBias;                                          // exposure, EV
+                else if (row < 13.5) v = a.g;                                             // average of the view, EV
+                else if (row < 14.5) v = log2(omw.isInterior ? uKeyInterior : uKey);      // key, EV
+                else if (row < 15.5) v = yc;                                              // centre before the exposure
+                else if (row < 16.5) v = yc + a.r + uBias;                                // centre after the exposure
+                else if (row < 17.5) v = uLock;
+                else v = uLutStrength;
+                bool inText = p.x >= 0.0 && row > 11.5 && row < 18.5;
+                omw_FragColor = vec4(vec3(inText ? igiReadoutText(p, row, v) : 0.0), 1.0);
+                return;
+            }
+        }
         // Dither noise, a new pattern every frame (60 per second, 64 patterns):
         // a pattern fixed on the screen is seen as grain, a changing one is
         // averaged by the eye into a smooth gradient.
