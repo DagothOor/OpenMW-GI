@@ -80,7 +80,8 @@ def write_registry(out_dir, entry=None):
     # keep the scripts and the eye adaptation current
     writer.write_scripts(out_dir)
     os.makedirs(os.path.join(out_dir, "shaders"), exist_ok=True)
-    shutil.copyfile(os.path.join(HERE, "exposure.omwfx"), os.path.join(out_dir, "shaders", "igi_exposure.omwfx"))
+    with open(os.path.join(out_dir, "shaders", "igi_exposure.omwfx"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(writer.exposure_text())
     writer.write_exterior_default(out_dir)
     writer.copy_l10n(out_dir)
 
