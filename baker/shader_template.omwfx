@@ -714,19 +714,17 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             omw_FragColor.rgb = vec3(yDir, yBake, yNear) / yTot * pow(yTot, 1.0 / 2.2) * IGI_HEADROOM;
             return;
         }
-        if (uDebug > 10.5)
-        {   // 11: near field occlusion (white = open), 12: near field light
-            omw_FragColor.rgb = (uDebug < 11.5 ? vec3(gi.a) : pow(max(gi.rgb, vec3(0.0)), vec3(1.0 / 2.2))) * IGI_HEADROOM;
-            return;
-        }
-        if (uDebug > 9.5)
+        // 11, 12 (screen AO, screen GI) are drawn by the out pass: this pass
+        // has to keep drawing the normal frame, the screen GI takes the light
+        // of nearby surfaces from it in the next frame.
+        if (uDebug > 9.5 && uDebug < 10.5)
         {   // 10: indirect light only (bounce with its occlusion), as lighting on white surfaces, in linear light; the eye
             // adaptation then sets its brightness like for a normal frame
             vec3 ind = eInd * exp2(uExposure);
             omw_FragColor.rgb = pow(max(ind, vec3(0.0)), vec3(1.0 / 2.2)) * IGI_HEADROOM;
             return;
         }
-        if (uDebug > 8.5)
+        if (uDebug > 8.5 && uDebug < 9.5)
             factor = vec3(1.0);   // 9: the engine's lighting alone, to compare
 
         // ---- debug view (uDebug, off by default) ------------------------------
