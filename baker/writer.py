@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 
@@ -179,6 +180,32 @@ FLICKER_PASS = open(os.path.join(HERE, "flicker_pass.omwfx"), encoding="utf-8").
 # debug readout (font and labels, made by make_readout.py), used by the out pass and igi_exposure
 READOUT = open(os.path.join(HERE, "readout.glsl"), encoding="utf-8").read()
 SSGI_PASS = open(os.path.join(HERE, "ssgi_pass.omwfx"), encoding="utf-8").read().replace("@READOUT@", READOUT)
+
+
+def smaa_text():
+    """igi_smaa.omwfx: smaa_template.omwfx with SMAA.hlsl (reference, MIT)
+    filled in, its comments removed (braces in comments would confuse the
+    OMWFX block parser)."""
+    import re
+    with open(os.path.join(HERE, "smaa", "SMAA.hlsl"), encoding="latin-1") as f:
+        src = f.read()
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    src = re.sub(r"//[^\n]*", "", src)
+    src = "\n".join(line for line in src.splitlines() if line.strip())
+    with open(os.path.join(HERE, "smaa_template.omwfx"), encoding="utf-8") as f:
+        return f.read().replace("@SMAA_HLSL@", src)
+
+
+def write_smaa(out_dir):
+    """igi_smaa.omwfx and its two lookup textures into the mod folder."""
+    sh_dir = os.path.join(out_dir, "shaders")
+    tex_dir = os.path.join(out_dir, "textures", "interiorgi")
+    os.makedirs(sh_dir, exist_ok=True)
+    os.makedirs(tex_dir, exist_ok=True)
+    with open(os.path.join(sh_dir, "igi_smaa.omwfx"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(smaa_text())
+    for name in ("igi_smaa_area.dds", "igi_smaa_search.dds"):
+        shutil.copyfile(os.path.join(HERE, "smaa", name), os.path.join(tex_dir, name))
 
 
 def exposure_text():
@@ -371,6 +398,7 @@ def write_lua(out_dir, mapping, records=None):
     os.makedirs(sh_dir, exist_ok=True)
     with open(os.path.join(sh_dir, "igi_exposure.omwfx"), "w", encoding="utf-8", newline="\n") as f:
         f.write(exposure_text())
+    write_smaa(out_dir)
     write_exterior_default(out_dir)
     with open(os.path.join(HERE, "player.lua"), encoding="utf-8") as src:
         player = src.read()

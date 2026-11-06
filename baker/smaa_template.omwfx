@@ -1,0 +1,161 @@
+uniform_float uSmaaThreshold {
+    default = 0.1;
+    min = 0.02;
+    max = 0.3;
+    step = 0.01;
+    static = true;
+    description = "SMAA edge detection threshold on luma (reference presets: 0.15 medium, 0.1 high, 0.05 ultra). Lower finds more edges.";
+}
+
+sampler_2d igiSmaaArea {
+    source = "textures/interiorgi/igi_smaa_area.dds";
+    min_filter = linear;
+    mag_filter = linear;
+    wrap_s = clamp_to_edge;
+    wrap_t = clamp_to_edge;
+}
+
+sampler_2d igiSmaaSearch {
+    source = "textures/interiorgi/igi_smaa_search.dds";
+    min_filter = nearest;
+    mag_filter = nearest;
+    wrap_s = clamp_to_edge;
+    wrap_t = clamp_to_edge;
+}
+
+render_target igiSmaaEdges {
+    width_ratio = 1.0;
+    height_ratio = 1.0;
+    internal_format = rgba;
+    source_type = unsigned_byte;
+    source_format = rgba;
+    min_filter = linear;
+    mag_filter = linear;
+    wrap_s = clamp_to_edge;
+    wrap_t = clamp_to_edge;
+}
+
+render_target igiSmaaBlend {
+    width_ratio = 1.0;
+    height_ratio = 1.0;
+    internal_format = rgba;
+    source_type = unsigned_byte;
+    source_format = rgba;
+    min_filter = linear;
+    mag_filter = linear;
+    wrap_s = clamp_to_edge;
+    wrap_t = clamp_to_edge;
+}
+
+shared {
+    // SMAA: Enhanced Subpixel Morphological Antialiasing, Jimenez et al.
+    // 2012, reference implementation SMAA.hlsl (github.com/iryoku/smaa,
+    // MIT license, see smaa/LICENSE.txt), included below unchanged except
+    // for its comments.  The three passes of SMAA 1x: edges, blending
+    // weights, neighbourhood blending.  Run last in the chain, on the
+    // finished frame (gamma encoded, as SMAA expects).
+    // OpenGL: the screen is processed with its rows bottom-up, i.e. SMAA
+    // works on the vertically flipped image, which it handles the same way;
+    // the area and search tables are lookup tables read with the reference
+    // coordinates (their DDS files keep the reference row order, OpenMW
+    // loads DDS rows top first at t = 0).
+    #define SMAA_CUSTOM_SL 1
+    #define SMAA_RT_METRICS vec4(omw.rcpResolution, omw.resolution)
+    #define SMAA_THRESHOLD uSmaaThreshold
+    #define SMAA_MAX_SEARCH_STEPS 16
+    #define SMAA_MAX_SEARCH_STEPS_DIAG 8
+    #define SMAA_CORNER_ROUNDING 25
+    #define SMAATexture2D(tex) sampler2D tex
+    #define SMAATexturePass2D(tex) tex
+    #define SMAASampleLevelZero(tex, coord) omw_Texture2D(tex, coord)
+    #define SMAASampleLevelZeroPoint(tex, coord) omw_Texture2D(tex, coord)
+    #define SMAASampleLevelZeroOffset(tex, coord, offset) omw_Texture2D(tex, (coord) + vec2(offset) * SMAA_RT_METRICS.xy)
+    #define SMAASample(tex, coord) omw_Texture2D(tex, coord)
+    #define SMAASamplePoint(tex, coord) omw_Texture2D(tex, coord)
+    #define SMAASampleOffset(tex, coord, offset) omw_Texture2D(tex, (coord) + vec2(offset) * SMAA_RT_METRICS.xy)
+    #define SMAA_FLATTEN
+    #define SMAA_BRANCH
+    #define lerp(a, b, t) mix(a, b, t)
+    #define saturate(a) clamp(a, 0.0, 1.0)
+    #define mad(a, b, c) (a * b + c)
+    #define round(x) floor((x) + 0.5)
+    #define float2 vec2
+    #define float3 vec3
+    #define float4 vec4
+    #define int2 ivec2
+    #define int3 ivec3
+    #define int4 ivec4
+    #define bool2 bvec2
+    #define bool3 bvec3
+    #define bool4 bvec4
+@SMAA_HLSL@
+}
+
+fragment edges(target=igiSmaaEdges) {
+    omw_In vec2 omw_TexCoord;
+
+    // Luma edge detection (SMAALumaEdgeDetectionPS without its discard: the
+    // render target is not cleared between frames, so no edge writes 0).
+    void main()
+    {
+        vec2 tc = omw_TexCoord;
+        vec4 offset[3];
+        SMAAEdgeDetectionVS(tc, offset);
+        vec3 w = vec3(0.2126, 0.7152, 0.0722);
+        float L = dot(omw_GetLastShader(tc).rgb, w);
+        float Lleft = dot(omw_GetLastShader(offset[0].xy).rgb, w);
+        float Ltop = dot(omw_GetLastShader(offset[0].zw).rgb, w);
+        vec4 delta;
+        delta.xy = abs(L - vec2(Lleft, Ltop));
+        vec2 edges = step(vec2(SMAA_THRESHOLD), delta.xy);
+        if (dot(edges, vec2(1.0)) == 0.0)
+        {
+            omw_FragColor = vec4(0.0);
+            return;
+        }
+        float Lright = dot(omw_GetLastShader(offset[1].xy).rgb, w);
+        float Lbottom = dot(omw_GetLastShader(offset[1].zw).rgb, w);
+        delta.zw = abs(L - vec2(Lright, Lbottom));
+        vec2 maxDelta = max(delta.xy, delta.zw);
+        float Lleftleft = dot(omw_GetLastShader(offset[2].xy).rgb, w);
+        float Ltoptop = dot(omw_GetLastShader(offset[2].zw).rgb, w);
+        delta.zw = abs(vec2(Lleft, Ltop) - vec2(Lleftleft, Ltoptop));
+        maxDelta = max(maxDelta.xy, delta.zw);
+        float finalDelta = max(maxDelta.x, maxDelta.y);
+        edges.xy *= step(finalDelta, SMAA_LOCAL_CONTRAST_ADAPTATION_FACTOR * delta.xy);
+        omw_FragColor = vec4(edges, 0.0, 1.0);
+    }
+}
+
+fragment weights(target=igiSmaaBlend, rt1=igiSmaaEdges) {
+    omw_In vec2 omw_TexCoord;
+
+    void main()
+    {
+        vec2 tc = omw_TexCoord;
+        vec2 pixcoord;
+        vec4 offset[3];
+        SMAABlendingWeightCalculationVS(tc, pixcoord, offset);
+        omw_FragColor = SMAABlendingWeightCalculationPS(tc, pixcoord, offset, igiSmaaEdges, igiSmaaArea, igiSmaaSearch, vec4(0.0));
+    }
+}
+
+fragment blend(rt1=igiSmaaBlend) {
+    omw_In vec2 omw_TexCoord;
+
+    void main()
+    {
+        vec2 tc = omw_TexCoord;
+        vec4 offset;
+        SMAANeighborhoodBlendingVS(tc, offset);
+        omw_FragColor = SMAANeighborhoodBlendingPS(tc, offset, omw_SamplerLastShader, igiSmaaBlend);
+    }
+}
+
+technique {
+    description = "SMAA 1x antialiasing (InteriorGI). Switched on and off from the game: Options, Scripts, InteriorGI.";
+    version = "1.0";
+    author = "InteriorGI; SMAA by Jimenez et al. (MIT)";
+    passes = edges, weights, blend;
+    dynamic = true;
+}

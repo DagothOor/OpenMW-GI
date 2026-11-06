@@ -55,6 +55,8 @@ I.Settings.registerGroup {
           description = 'ssaoDescription' },
         { key = 'ssgi', renderer = 'checkbox', default = true, name = 'ssgiName',
           description = 'ssgiDescription' },
+        { key = 'smaa', renderer = 'checkbox', default = false, name = 'smaaName',
+          description = 'smaaDescription' },
         { key = 'exposureLock', renderer = 'checkbox', default = false, name = 'exposureLockName',
           description = 'exposureLockDescription' },
         { key = 'readout', renderer = 'checkbox', default = false, name = 'readoutName',
@@ -186,6 +188,27 @@ local function collect()
     return arr
 end
 
+-- SMAA antialiasing: last in the chain, on the finished frame
+local smaa = nil
+local function applySmaa()
+    local want = settings:get('smaa') and true or false
+    if smaa == nil then
+        if not want then
+            return
+        end
+        local ok, shader = pcall(postprocessing.load, 'igi_smaa')
+        if not ok or shader == nil then
+            return
+        end
+        smaa = shader
+    end
+    if want and not smaa:isEnabled() then
+        smaa:enable()
+    elseif not want and smaa:isEnabled() then
+        smaa:disable()
+    end
+end
+
 -- debug settings of igi_exposure
 local function applyExposure()
     if not exposure then
@@ -194,6 +217,7 @@ local function applyExposure()
     pcall(exposure.setFloat, exposure, 'uLock', settings:get('exposureLock') and 1 or 0)
     pcall(exposure.setFloat, exposure, 'uReadout', settings:get('readout') and 1 or 0)
     pcall(exposure.setFloat, exposure, 'uLutDebug', splitValue() == 7 and 1 or 0)
+    applySmaa()
 end
 
 -- eye adaptation stays on everywhere, after the baked lighting

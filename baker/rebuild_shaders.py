@@ -168,6 +168,7 @@ def main():
         writer.write_exterior_default(args.out)
         with open(os.path.join(sh_dir, "igi_exposure.omwfx"), "w", encoding="utf-8", newline="\n") as f:
             f.write(writer.exposure_text())
+        writer.write_smaa(args.out)
         writer.write_scripts(args.out)
         writer.copy_l10n(args.out)
         full = writer.write_cells(args.out, {})

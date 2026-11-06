@@ -82,6 +82,7 @@ def write_registry(out_dir, entry=None):
     os.makedirs(os.path.join(out_dir, "shaders"), exist_ok=True)
     with open(os.path.join(out_dir, "shaders", "igi_exposure.omwfx"), "w", encoding="utf-8", newline="\n") as f:
         f.write(writer.exposure_text())
+    writer.write_smaa(out_dir)
     writer.write_exterior_default(out_dir)
     writer.copy_l10n(out_dir)
 
