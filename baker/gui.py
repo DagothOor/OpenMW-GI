@@ -24,7 +24,7 @@ DEFAULTS = {
     "albedo": "", "albedo_suffix": "",
     "cells": "vivec*", "skip_existing": True, "phys_flames": True,
     "regions": "", "boxes": "1,-15,6,-8", "grids": "", "pad": "0",
-    "spacing": "128", "rays": "128", "bounces": "3", "suns": "9", "hor": "32",
+    "spacing": "128", "rays": "128", "bounces": "3", "suns": "9", "hor": "32", "hor_fmt": "sdf",
     "vc_out": r"D:\SteamLibrary\steamapps\common\Morrowind\mods\VertexColorFix",
     "vanilla_dirs": r"D:\SteamLibrary\steamapps\common\Morrowind\mods\optimization patch",
     "ao_out": r"D:\SteamLibrary\steamapps\common\Morrowind\mods\AOBaked",
@@ -88,6 +88,7 @@ def build_command(job, s):
     if job == "exteriors":
         cmd = py + [os.path.join(HERE, "bake_exteriors.py"), "--cfg", s["cfg"], "--out", s["out"],
                     "--spacing", s["spacing"], "--rays", s["rays"], "--bounces", s["bounces"], "--suns", s["suns"], "--horizon-spacing", s.get("hor", "32"),
+                    "--horizon-format", s.get("hor_fmt") or "sdf",
                     "--pad", s["pad"]]
         for r in lines(s["regions"]):
             cmd += ["--region", r]
@@ -237,7 +238,10 @@ button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:
 <div><label>Лучей</label><input type=text id=rays></div>
 <div><label>Отражений</label><input type=text id=bounces></div>
 <div><label>Положений солнца</label><input type=text id=suns></div>
-<div><label>Шаг карты теней от солнца (0 = без неё)</label><input type=text id=hor></div></div>
+<div><label>Шаг карты теней от солнца (0 = без неё)</label><input type=text id=hor></div>
+<div><label>Формат карты теней от солнца</label><select id=hor_fmt>
+<option value=sdf>расстояние до края (ровные края, шаг 32)</option>
+<option value=bits>биты (старый, шаг 16)</option></select></div></div>
 <button onclick="run('exteriors')">Запечь экстерьеры</button></section>
 
 <section><h2>Модели</h2>
@@ -281,7 +285,7 @@ button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:
 <div id=status>—</div><button class=sec id=stop onclick="stopJob()">Остановить</button>
 <div id=log></div></div></main>
 <script>
-const F=['cfg','out','albedo','albedo_suffix','cells','skip_existing','phys_flames','regions','boxes','grids','pad','spacing','rays','bounces','suns','hor','vc_out','vanilla_dirs','ao_out','ao_src','ao_base','ao_vanilla','ao_rays','ao_bounces','ao_maxdist','ao_replace','orm_out','alb_lift','alb_strength','alb_table_on','alb_table','material_maps','int_area','game','game_maps'];
+const F=['cfg','out','albedo','albedo_suffix','cells','skip_existing','phys_flames','regions','boxes','grids','pad','spacing','rays','bounces','suns','hor','hor_fmt','vc_out','vanilla_dirs','ao_out','ao_src','ao_base','ao_vanilla','ao_rays','ao_bounces','ao_maxdist','ao_replace','orm_out','alb_lift','alb_strength','alb_table_on','alb_table','material_maps','int_area','game','game_maps'];
 let total=0,wasRunning=false;
 function vals(){const o={};for(const k of F){const e=document.getElementById(k);o[k]=e.type=='checkbox'?e.checked:e.value}return o}
 async function init(){const s=await (await fetch('/settings')).json();for(const k of F){const e=document.getElementById(k);if(e.type=='checkbox')e.checked=!!s[k];else e.value=s[k]??''}

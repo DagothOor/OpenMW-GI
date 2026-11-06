@@ -102,6 +102,9 @@ def main():
     ap.add_argument("--suns", type=int, default=9, help="sun positions along the sun arc")
     ap.add_argument("--horizon-spacing", type=float, default=32.0,
                     help="baked sun shadows (horizon maps): grid spacing in game units, 0 = none")
+    ap.add_argument("--horizon-format", choices=("sdf", "bits"), default="sdf",
+                    help="horizon maps: sdf = distance to the shadow edge, 4 bits per sun position "
+                         "(smooth edges, use spacing 32); bits = one bit per sun position (older format, spacing 16)")
     ap.add_argument("--albedo-dir", action="append", default=[])
     ap.add_argument("--albedo-suffix", default="")
     ap.add_argument("--no-albedo-lift", action="store_true",
@@ -163,7 +166,8 @@ def main():
             gx = [g[0] for g in grids]; gy = [g[1] for g in grids]
             lo = np.array([min(gx) * ext_baker.CELL, min(gy) * ext_baker.CELL])
             hi = np.array([(max(gx) + 1) * ext_baker.CELL, (max(gy) + 1) * ext_baker.CELL])
-            hres = horizon.bake_horizon(sc, game.lands, lo, hi, h=args.horizon_spacing, match_sun=match_sun)
+            hres = horizon.bake_horizon(sc, game.lands, lo, hi, h=args.horizon_spacing, match_sun=match_sun,
+                                        sdf=args.horizon_format == "sdf")
         shader, bounds = writer.write_exterior(args.out, name, res, match_sun, hres=hres)
         write_registry(args.out, dict(region=name, shader=shader, bounds=bounds))
         print(f"  done in {(time.time() - t0) / 60:.1f} min", flush=True)

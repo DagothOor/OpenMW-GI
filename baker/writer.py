@@ -595,7 +595,7 @@ def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, na
     add_sampler("igiVis", f"{name}_vis.dds", packed[-1])
     # horizon maps (baked sun shadows), see horizon.py
     hconst = dict(HORIZON="0", HORIGIN="vec3(0.0)", HSPACING="1.0", HDIMS="vec3(1.0)", HBDIMS="vec3(1.0)",
-                  HADIMS="vec3(1.0)", HNSTEP="31.0")
+                  HADIMS="vec3(1.0)", HNSTEP="31.0", HSDF="0")
     if hres is not None and len(hres["idx"]):
         import horizon
         hind, hatl, hinfo = horizon.pack(hres)
@@ -611,8 +611,10 @@ def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, na
                       HDIMS="vec3({:.1f}, {:.1f}, {:.1f})".format(*[float(x) for x in hres["dims"]]),
                       HBDIMS="vec3({:.1f}, {:.1f}, {:.1f})".format(*[float(x) for x in hinfo["bdims"]]),
                       HADIMS="vec3({:.1f}, {:.1f}, {:.1f})".format(*[float(x) for x in hinfo["adims"]]),
-                      HNSTEP=f"{float(horizon.NSTEP):.1f}")
-        print(f"  horizon: {len(hres['idx'])} points, atlas {tuple(hinfo['adims'])}")
+                      HNSTEP=f"{float(horizon.NSTEP):.1f}",
+                      HSDF="1" if hres.get("sdf") else "0")
+        print(f"  horizon: {len(hres['idx'])} points, atlas {tuple(hinfo['adims'])}, "
+              f"{'distance' if hres.get('sdf') else 'bit'} format")
     fetch = "\n".join(f"        if (k == {k}) return omw_Texture3D(igiTex{4 + k}, t);" for k in range(K))
     comps = "xyzw"
     dfetch = "\n".join(f"        if (k == {k}) return omw_Texture3D(igiTex{4 + K + k // 4}, t).{comps[k % 4]};" for k in range(K))

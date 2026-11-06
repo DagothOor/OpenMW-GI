@@ -20,6 +20,23 @@ two numbers (rise, set) could not hold that.
 The shader reads the bits of the two positions around the current sun and
 blends them, and interpolates the 8 points around a surface point (soft
 edges about one grid spacing wide).
+
+Distance format (sdf=True, the default for new bakes): instead of one bit,
+each point keeps for each sun position the signed distance to the shadow
+edge (+ lit, - shadowed), in grid cells, clamped to +-SDF_MAX and stored in
+4 bits.  The edge between two points is found by bisection with extra rays
+(only towards the 26 neighbours with the other visibility); the distance
+is the nearest crossing or the plane through the axis crossings.  The
+visibility itself passes through back faces met within SDF_PASS cells (a
+point under the ground gets the ground's visibility), so the field is
+smooth across surfaces and the shader reads it at the surface point itself.  Interpolated, the
+distance gives an edge at its real place between the points (no
+staircase), and blended between two sun positions it moves smoothly.
+4 bits x 31 positions = 4 RGBA8 texels per point ("pages", side by side
+along x in the atlas): page p, channel c, low/high nibble = position
+8 p + 2 c + 0/1; nibble q = 1..15 -> distance (q - 8) / 7 * SDF_MAX,
+q = 0: no data (inside a wall).  Coarser grid (32 units) than the bit
+format (16): the same edge quality takes 8x fewer points.
 """
 import math
 import time
@@ -32,6 +49,9 @@ from tracer import intersect
 BR = 4            # points per brick edge
 NSTEP = 31        # sun positions traced along the orbit (31 bits per point)
 CELL = 8192.0
+SDF_MAX = 1.5     # cells: distances are clamped to this
+SDF_BISECT = 4    # bisection steps: the edge to 1/16 cell
+SDF_PASS = 1.5    # cells: back faces this close are passed through (see _vis)
 
 
 def sun_dir(o, match_sun=True):
@@ -127,9 +147,46 @@ def mark_points(verts, tris, origin, h, dims, bid, mask):
                         mask[k, x % BR, y % BR, z % BR] = 1
 
 
+@njit(cache=True)
+def _vis(px, py, pz, d, pass_len, verts, tris, uv, col, tmat, town, mat_tex, mat_flags, mat_thr, atlas,
+         bmin, bmax, ba, bb, order, seed):
+    """1 if the sun (direction d) is visible from the point.  Back faces of
+    closed surfaces less than pass_len above the point (along their normal)
+    are passed through: a point just
+    behind a surface (under the ground, inside a wall's skin) gets the
+    visibility of that surface's front side, so the field has no step at
+    the surfaces themselves - only the shadows cast from further away.
+    Front faces (things in front of the point) always block, so contact
+    shadows at the foot of a wall stay."""
+    ox = px; oy = py; oz = pz
+    went = 0.0
+    for k in range(8):
+        t, tri, bu, bv = intersect(ox, oy, oz, d[0], d[1], d[2], 1e7, False,
+                                   verts, tris, uv, col, tmat, mat_tex, mat_flags, mat_thr, atlas,
+                                   bmin, bmax, ba, bb, order, seed + 17 * k, town, -1)
+        if tri < 0:
+            return 1
+        i0, i1, i2 = tris[tri, 0], tris[tri, 1], tris[tri, 2]
+        e1x = verts[i1, 0] - verts[i0, 0]; e1y = verts[i1, 1] - verts[i0, 1]; e1z = verts[i1, 2] - verts[i0, 2]
+        e2x = verts[i2, 0] - verts[i0, 0]; e2y = verts[i2, 1] - verts[i0, 1]; e2z = verts[i2, 2] - verts[i0, 2]
+        nx = e1y * e2z - e1z * e2y
+        ny = e1z * e2x - e1x * e2z
+        nz = e1x * e2y - e1y * e2x
+        nd = nx * d[0] + ny * d[1] + nz * d[2]
+        back = nd > 0.0 and (mat_flags[tmat[tri]] & 7) == 0
+        # depth of the point under that surface (along its normal), not the
+        # length along the ray: under a low sun the ray runs far under the ground
+        depth = (went + t) * nd / max(math.sqrt(nx * nx + ny * ny + nz * nz), 1e-20)
+        if not back or depth >= pass_len:
+            return 0
+        went += t + 0.05
+        ox += d[0] * (t + 0.05); oy += d[1] * (t + 0.05); oz += d[2] * (t + 0.05)
+    return 0
+
+
 @njit(parallel=True, cache=True)
 def trace_horizon(pts, sdirs, orbits, verts, tris, uv, col, tmat, town, mat_tex, mat_flags, mat_thr, atlas,
-                  bmin, bmax, ba, bb, order):
+                  bmin, bmax, ba, bb, order, pass_len=0.0):
     P = pts.shape[0]
     S = sdirs.shape[0]
     out = np.zeros((P, 4), np.uint8)   # A < 128: no data (inside a wall)
@@ -137,6 +194,7 @@ def trace_horizon(pts, sdirs, orbits, verts, tris, uv, col, tmat, town, mat_tex,
         ox, oy, oz = pts[p, 0], pts[p, 1], pts[p, 2]
         # inside a solid object: most axis rays hit back faces
         nb = 0
+        tback = 1e30
         for a in range(6):
             dx = 0.0; dy = 0.0; dz = 0.0
             if a == 0: dx = 1.0
@@ -158,11 +216,20 @@ def trace_horizon(pts, sdirs, orbits, verts, tris, uv, col, tmat, town, mat_tex,
             nz = e1x * e2y - e1y * e2x
             if nx * dx + ny * dy + nz * dz > 0.0 and (mat_flags[tmat[tri]] & 7) == 0:
                 nb += 1
-        if nb >= 3:
+                tback = min(tback, t)
+        # distance format: a point in the skin under a surface (within
+        # pass_len of its back side) keeps data, it carries the surface's
+        # visibility (see _vis); deeper inside it is left out
+        if nb >= 3 and not (pass_len > 0.0 and tback < pass_len):
             continue
         bits = 0
         for st in range(S):
             if sdirs[st, 2] <= 0.0:
+                continue
+            if pass_len > 0.0:
+                if _vis(ox, oy, oz, sdirs[st], pass_len, verts, tris, uv, col, tmat, town, mat_tex, mat_flags,
+                        mat_thr, atlas, bmin, bmax, ba, bb, order, p * 131 + st) == 1:
+                    bits |= 1 << st
                 continue
             t, tri, bu, bv = intersect(ox, oy, oz, sdirs[st, 0], sdirs[st, 1], sdirs[st, 2], 1e7, True,
                                        verts, tris, uv, col, tmat, mat_tex, mat_flags, mat_thr, atlas,
@@ -176,7 +243,87 @@ def trace_horizon(pts, sdirs, orbits, verts, tris, uv, col, tmat, town, mat_tex,
     return out
 
 
-def bake_horizon(sc, lands, lo, hi, h=32.0, match_sun=True, log=print):
+# the 26 neighbours of a grid point
+_NB = np.array([(x, y, z) for x in (-1, 0, 1) for y in (-1, 0, 1) for z in (-1, 0, 1)
+                if (x, y, z) != (0, 0, 0)], np.int64)
+
+
+@njit(parallel=True, cache=True)
+def refine_sdf(pts, gi, bits, valid, bid, ptab, sdirs, h, nb, verts, tris, uv, col, tmat, town,
+               mat_tex, mat_flags, mat_thr, atlas, bmin, bmax, ba, bb, order):
+    """Signed distance (cells) to the shadow edge per point and sun position.
+    bid[brick] = brick number or -1, ptab[brick number, lx, ly, lz] = point or -1.
+    For every one of the 26 neighbours with the other visibility the
+    crossing is found by bisection.  Distance: the
+    smaller of the nearest crossing (26 directions: at most ~8 % too far)
+    and the plane through the crossings on the three axes."""
+    P = pts.shape[0]
+    S = sdirs.shape[0]
+    out = np.zeros((P, S), np.float32)
+    nbx, nby, nbz = bid.shape[0], bid.shape[1], bid.shape[2]
+    for p in prange(P):
+        if not valid[p]:
+            continue
+        for st in range(S):
+            vp = (bits[p] >> st) & 1
+            tax = np.full(3, 1e9)
+            tmin = 1e9
+            for j in range(nb.shape[0]):
+                q0 = gi[p, 0] + nb[j, 0]; q1 = gi[p, 1] + nb[j, 1]; q2 = gi[p, 2] + nb[j, 2]
+                if q0 < 0 or q1 < 0 or q2 < 0:
+                    continue
+                b0 = q0 // BR; b1 = q1 // BR; b2 = q2 // BR
+                if b0 >= nbx or b1 >= nby or b2 >= nbz:
+                    continue
+                k = bid[b0, b1, b2]
+                if k < 0:
+                    continue
+                n = ptab[k, q0 % BR, q1 % BR, q2 % BR]
+                if n < 0 or not valid[n]:
+                    continue
+                if ((bits[n] >> st) & 1) == vp:
+                    continue
+                L = math.sqrt(float(nb[j, 0] * nb[j, 0] + nb[j, 1] * nb[j, 1] + nb[j, 2] * nb[j, 2]))
+                lo = 0.0; hi = 1.0
+                for it in range(SDF_BISECT):
+                    m = 0.5 * (lo + hi)
+                    v = _vis(pts[p, 0] + nb[j, 0] * m * h, pts[p, 1] + nb[j, 1] * m * h, pts[p, 2] + nb[j, 2] * m * h,
+                             sdirs[st], SDF_PASS * h, verts, tris, uv, col, tmat, town, mat_tex, mat_flags,
+                             mat_thr, atlas, bmin, bmax, ba, bb, order, p * 977 + st * 31 + j * 5 + it)
+                    if v == vp:
+                        lo = m
+                    else:
+                        hi = m
+                tc = max(0.5 * (lo + hi), 1.0 / 32.0) * L
+                tmin = min(tmin, tc)
+                if L < 1.5:
+                    for a in range(3):
+                        if nb[j, a] != 0:
+                            tax[a] = min(tax[a], tc)
+            inv2 = 0.0
+            for a in range(3):
+                if tax[a] < 1e8:
+                    inv2 += 1.0 / (tax[a] * tax[a])
+            d = tmin
+            if inv2 > 0.0:
+                d = min(d, 1.0 / math.sqrt(inv2))
+            d = min(d, SDF_MAX)
+            out[p, st] = d if vp == 1 else -d
+    return out
+
+
+def sdf_nibbles(dist, valid):
+    """(P, S) distances in cells -> (P, 16) bytes, see the module doc"""
+    P, S = dist.shape
+    q = np.clip(np.rint(dist / SDF_MAX * 7.0 + 8.0), 1, 15).astype(np.uint8)
+    q32 = np.full((P, 32), 8, np.uint8)
+    q32[:, :S] = q
+    out = (q32[:, 0::2] | (q32[:, 1::2] << 4)).astype(np.uint8)   # (P, 16): byte j = positions 2j, 2j+1
+    out[~valid] = 0
+    return out
+
+
+def bake_horizon(sc, lands, lo, hi, h=32.0, match_sun=True, sdf=False, log=print):
     """Horizon data for the block [lo, hi] (x, y, game units)."""
     v = sc["verts"]
     inside = (v[:, 0] >= lo[0]) & (v[:, 0] <= hi[0]) & (v[:, 1] >= lo[1]) & (v[:, 1] <= hi[1])
@@ -205,7 +352,9 @@ def bake_horizon(sc, lands, lo, hi, h=32.0, match_sun=True, log=print):
     # under the terrain: no data
     R, rorg = height_raster(lands, lo - CELL, hi + CELL)
     gh = heights_at(R, rorg, pts[:, 0], pts[:, 1])
-    above = pts[:, 2] > gh - 2.0
+    # (the distance format keeps the layer just under the ground: it carries
+    # the ground's visibility, see _vis, so the shader can read at the surface)
+    above = pts[:, 2] > gh - 2.0 - (SDF_PASS * h if sdf else 0.0)
     gi = gi[above]; pts = pts[above]
     log(f"  horizon: {len(pts)} points, spacing {h:g} ({len(nz)} bricks, {time.time() - t0:.1f}s)")
     orbits, sd = orbit_dirs(match_sun)
@@ -213,15 +362,34 @@ def bake_horizon(sc, lands, lo, hi, h=32.0, match_sun=True, log=print):
     vals = trace_horizon(np.ascontiguousarray(pts), sd, orbits,
                          sc["verts"], sc["tris"], sc["uv"], sc["col"], sc["tmat"], sc["town"],
                          sc["mat_tex"], sc["mat_flags"], sc["mat_thr"], sc["atlas"],
-                         sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"])
+                         sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"], SDF_PASS * h if sdf else 0.0)
     log(f"  horizon traced in {time.time() - t0:.1f}s, "
         f"{float((vals[:, 3] >= 128).mean()) * 100:.0f} % of the points outside walls")
-    return dict(origin=origin, spacing=float(h), dims=dims, idx=gi, vals=vals)
+    if not sdf:
+        return dict(origin=origin, spacing=float(h), dims=dims, idx=gi, vals=vals, sdf=False)
+    valid = vals[:, 3] >= 128
+    bits = (vals[:, 0].astype(np.int64) | (vals[:, 1].astype(np.int64) << 8) |
+            (vals[:, 2].astype(np.int64) << 16) | ((vals[:, 3].astype(np.int64) & 127) << 24))
+    bid32 = bid.astype(np.int32)
+    ptab = np.full((len(nz), BR, BR, BR), -1, np.int32)
+    kb = bid32[gi[:, 0] // BR, gi[:, 1] // BR, gi[:, 2] // BR]
+    ptab[kb, gi[:, 0] % BR, gi[:, 1] % BR, gi[:, 2] % BR] = np.arange(len(gi), dtype=np.int32)
+    t0 = time.time()
+    dist = refine_sdf(np.ascontiguousarray(pts), np.ascontiguousarray(gi), bits, valid, bid32, ptab, sd, float(h), _NB,
+                      sc["verts"], sc["tris"], sc["uv"], sc["col"], sc["tmat"], sc["town"],
+                      sc["mat_tex"], sc["mat_flags"], sc["mat_thr"], sc["atlas"],
+                      sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"])
+    edge = float((np.abs(dist[valid]) < SDF_MAX).mean()) * 100 if valid.any() else 0.0
+    log(f"  horizon edges refined in {time.time() - t0:.1f}s ({edge:.1f} % of point/sun pairs near an edge)")
+    return dict(origin=origin, spacing=float(h), dims=dims, idx=gi, vals=sdf_nibbles(dist, valid),
+                valid=valid, sdf=True)
 
 
 def pack(hres):
-    """-> indirection volume (Z,Y,X,4) uint8, atlas volume (Z,Y,X,4) uint8, info"""
-    ok = hres["vals"][:, 3] >= 128
+    """-> indirection volume (Z,Y,X,4) uint8, atlas volume (Z,Y,X,4) uint8, info.
+    Distance format: 4 texels (pages) per point side by side along x."""
+    sdf = bool(hres.get("sdf"))
+    ok = hres["valid"] if sdf else hres["vals"][:, 3] >= 128
     gi, vals = hres["idx"][ok], hres["vals"][ok]
     bdims = (hres["dims"] + BR - 1) // BR
     b = gi // BR
@@ -236,9 +404,13 @@ def pack(hres):
                      np.arange(len(keys)) // (ax * ay)], 1)
     ind[keys[:, 0], keys[:, 1], keys[:, 2], :3] = slot
     ind[keys[:, 0], keys[:, 1], keys[:, 2], 3] = 255
-    atl = np.zeros((ax * BR, ay * BR, az * BR, 4), np.uint8)
+    pages = 4 if sdf else 1
+    if ax * BR * pages > 2048:
+        raise ValueError("horizon: atlas wider than 2048, bake a smaller block")
+    atl = np.zeros((ax * BR * pages, ay * BR, az * BR, 4), np.uint8)
     a = slot[inv] * BR + (gi - b * BR)
     q = vals.astype(np.uint8)
-    atl[a[:, 0], a[:, 1], a[:, 2]] = q
+    for pg in range(pages):
+        atl[a[:, 0] * pages + pg, a[:, 1], a[:, 2]] = q[:, 4 * pg:4 * pg + 4]
     tr = lambda q: np.ascontiguousarray(np.transpose(q, (2, 1, 0, 3)))  # noqa: E731
-    return tr(ind), tr(atl), dict(bdims=bdims, adims=np.array([ax, ay, az]) * BR)
+    return tr(ind), tr(atl), dict(bdims=bdims, adims=np.array([ax * pages, ay, az]) * BR)

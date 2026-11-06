@@ -127,6 +127,8 @@ def rebuild_exterior(s, name):
               "HORIZON", "HORIGIN", "HSPACING", "HDIMS", "HBDIMS", "HADIMS"):
         t = t.replace("@" + k + "@", v[k])
     t = t.replace("@HNSTEP@", "31.0")
+    # horizon format: shaders from before the distance format have no line, bits
+    t = t.replace("@HSDF@", grab(s, r"#define IGI_HOR_SDF (\w+)") or "0")
     return t, []
 
 
