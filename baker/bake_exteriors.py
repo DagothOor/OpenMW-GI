@@ -26,6 +26,7 @@ import horizon  # noqa: E402
 import prep  # noqa: E402
 import scene  # noqa: E402
 import writer  # noqa: E402
+import far  # noqa: E402
 from game import Game, parse_openmw_cfg  # noqa: E402
 
 
@@ -85,6 +86,7 @@ def write_registry(out_dir, entry=None):
     writer.write_smaa(out_dir)
     writer.write_exterior_default(out_dir)
     writer.copy_l10n(out_dir)
+    far.build(out_dir)
 
 
 

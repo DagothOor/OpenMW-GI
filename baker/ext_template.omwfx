@@ -270,8 +270,11 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
     const float HBR = 4.0;
     // 0: one bit per sun position (the older format), 1: distance to the
     // shadow edge, 4 bits per sun position in 4 texels side by side
-    // (horizon.py, "distance format")
+    // (horizon.py, "distance format"), 2: the same with the share of thin
+    // features of each point in the last nibble
     #define IGI_HOR_SDF @HSDF@
+    // 1 in the cell variants written by far.py (pass igifar, render target _far)
+    #define IGI_FAR 0
     const float HOR_SDF_MAX = 1.5;   // cells, horizon.SDF_MAX
 
     float quickstep(float x)
@@ -564,9 +567,10 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
     // grid points around P all count, on both sides of the surface.  The
     // two sun positions around the current one are blended as distances:
     // the edge moves smoothly between them.
-    float horizonDistSdf(vec3 P, float orbit, float domeShare, out float found)
+    float horizonDistSdf(vec3 P, float orbit, float domeShare, out float found, out float thin)
     {
         found = 0.0;
+        thin = 0.0;
 #if IGI_HORIZON && IGI_HOR_SDF
         vec3 q = (P - HOR_ORIGIN) / HOR_SPACING;
         vec3 b0 = floor(q);
@@ -597,11 +601,15 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
             if (domeShare > 0.01)
                 d = mix(d, (horDomeSdf(a) - 0.5) * 2.0 * HOR_SDF_MAX, domeShare);
             sum += w * d;
+#if IGI_HOR_SDF >= 2
+            thin += w * horNibble(horPage(a, 3.0), 7.0) / 15.0;   // version 2: thin share in the last nibble
+#endif
             wsum += w;
         }
         if (wsum > 1e-4)
         {
             found = 1.0;
+            thin /= wsum;
             return sum / wsum * HOR_SPACING;
         }
 #endif
@@ -778,14 +786,19 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
             // distance format: the distance is already exact between the grid
             // points, no averaging; the penumbra half width as below, at most
             // what the stored distances reach (beyond it they are clamped)
-            float fs;
-            float ds = horizonDistSdf(P, orbit, domeShare, fs);
+            float fs, thin;
+            float ds = horizonDistSdf(P, orbit, domeShare, fs, thin);
             if (fs < 0.5)
                 return 1.0;
             found = 1.0;
             float Ws = HOR_SPACING * (0.05 + 0.45 * clamp(spread, 0.0, 1.0));
             if (Wpen > 0.0)
                 Ws = Wpen;
+            // shadows of things thinner than the grid (branches, leaves) have
+            // no shape the grid can hold: with a sharp edge they come out as
+            // round blobs, so where the bake marked the points as lying in thin
+            // bands the edge is widened to a soft dapple instead
+            Ws = max(Ws, thin * 0.75 * HOR_SPACING);
             Ws = clamp(Ws, 0.5, 0.9 * HOR_SDF_MAX * HOR_SPACING);
             return smoothstep(-Ws, Ws, ds);
         }
@@ -1087,6 +1100,20 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
     }
 
     // near field light (ssgi pass), filtered like the mask: rgb irradiance, a occlusion
+#if IGI_FAR
+    // far baked sun shadow of the cells around (pass igifar, far.py), for
+    // pixels without horizon data of this shader's own block
+    float farShadow(vec2 uv, float Wpen, out float found)
+    {
+        vec4 fr = omw_Texture2D(@CMRT@_far, uv);
+        found = fr.b;
+        if (fr.b < 0.5)
+            return 1.0;
+        float W = clamp(max(max(Wpen, 0.5), fr.g), 0.5, max(fr.a, 0.5));
+        return smoothstep(-W, W, fr.r);
+    }
+#endif
+
     vec4 giFiltered(vec2 uv)
     {
         float zc = omw_GetLinearDepth(uv);
@@ -1275,6 +1302,19 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
                         Sphys = mix(Sphys, min(dvis, Shf), wf);
                 }
             }
+#if IGI_FAR
+            else if (!nightOnly && uHorizonShadows > 0.5)
+            {
+                float wf = smoothstep(0.8 * uShadowDistance, 0.9 * uShadowDistance, length(P - omw.eyePos.xyz));
+                if (wf > 0.0)
+                {
+                    float ff;
+                    float Sff = farShadow(uv, HOR_SPACING * 0.45 * horSpread, ff);
+                    if (ff > 0.5)
+                        Sphys = mix(Sphys, min(dvis, Sff), wf);
+                }
+            }
+#endif
         }
         else if (!nightOnly && cs > 0.0 && hFound > 0.5 && uHorizonShadows > 1.5)
         {
@@ -1304,6 +1344,15 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
                 if (hf > 0.5)
                     Sfar = Shf;
             }
+#if IGI_FAR
+            else if (wf > 0.0 && uHorizonShadows > 0.5)
+            {
+                float ff;
+                float Sff = farShadow(uv, max(Rpen, HOR_SPACING * 0.45 * horSpread), ff);
+                if (ff > 0.5)
+                    Sfar = Sff;
+            }
+#endif
             Sphys = mix(Smap, Sfar, wf);
             if (Sphys > 0.0)
                 Sphys = min(Sphys, cm.x);   // screen space shadow, filtered (mask pass)

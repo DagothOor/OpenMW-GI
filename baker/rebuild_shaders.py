@@ -26,6 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import writer  # noqa: E402
+import far  # noqa: E402
 
 PH = re.compile(r"@[A-Z_]+@")
 
@@ -173,6 +174,7 @@ def main():
         writer.write_smaa(args.out)
         writer.write_scripts(args.out)
         writer.copy_l10n(args.out)
+        far.build(args.out)
         full = writer.write_cells(args.out, {})
         import bake_exteriors
         bake_exteriors.write_registry(args.out)

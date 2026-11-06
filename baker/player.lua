@@ -11,6 +11,10 @@ local I = require('openmw.interfaces')
 local cells = require('scripts.interiorgi.cells')
 local flickerTypes = require('scripts.interiorgi.flicker')
 -- baked exterior regions: { shader, x0, y0, x1, y1 } (may be missing)
+local okCells, extcells = pcall(require, 'scripts.interiorgi.extcells')
+if not okCells or type(extcells) ~= 'table' then
+    extcells = {}
+end
 local okExt, exteriors = pcall(require, 'scripts.interiorgi.exteriors')
 if not okExt then
     exteriors = {}
@@ -124,6 +128,11 @@ local function cellKey(cell)
     end
     if cell.isExterior then
         local p = self.position
+        -- the cell's variant with the far baked shadows of its 3x3 cells (far.py)
+        local ck = string.format('%d,%d', math.floor(p.x / 8192), math.floor(p.y / 8192))
+        if extcells[ck] then
+            return 'ext:' .. extcells[ck]
+        end
         for _, r in ipairs(exteriors) do
             if p.x >= r[2] and p.y >= r[3] and p.x <= r[4] and p.y <= r[5] then
                 return 'ext:' .. r[1]

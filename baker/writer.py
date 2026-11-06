@@ -612,7 +612,7 @@ def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, na
                       HBDIMS="vec3({:.1f}, {:.1f}, {:.1f})".format(*[float(x) for x in hinfo["bdims"]]),
                       HADIMS="vec3({:.1f}, {:.1f}, {:.1f})".format(*[float(x) for x in hinfo["adims"]]),
                       HNSTEP=f"{float(horizon.NSTEP):.1f}",
-                      HSDF="1" if hres.get("sdf") else "0")
+                      HSDF="2" if hres.get("sdf") else "0")
         print(f"  horizon: {len(hres['idx'])} points, atlas {tuple(hinfo['adims'])}, "
               f"{'distance' if hres.get('sdf') else 'bit'} format")
     fetch = "\n".join(f"        if (k == {k}) return omw_Texture3D(igiTex{4 + k}, t);" for k in range(K))
