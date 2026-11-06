@@ -63,6 +63,17 @@ render_target @CMRT@_gi {
     clear_color = vec4(0.0, 0.0, 0.0, 1.0);
 }
 
+render_target @CMRT@_gi2 {
+    width_ratio = 0.5;
+    height_ratio = 0.5;
+    internal_format = rgba16f;
+    source_type = float;
+    source_format = rgba;
+    min_filter = nearest;
+    mag_filter = nearest;
+    clear_color = vec4(0.0, 0.0, 0.0, 1.0);
+}
+
 render_target @CMRT@_fin {
     width_ratio = 1.0;
     height_ratio = 1.0;
@@ -444,6 +455,108 @@ fragment ssgi(target=@CMRT@_gi, rt1=@CMRT@_fin, rt2=@CMRT@_zp) {
     }
 }
 
+fragment gbx(target=@CMRT@_gi2, rt1=@CMRT@_gi, rt2=@CMRT@_zp) {
+    // Denoising of the screen AO and GI (horizontal half of a separable
+    // 9x9 filter at half resolution, about 18x18 screen pixels): Gaussian
+    // weights (sigma 2 texels) times "same surface": the neighbour has to
+    // lie on the pixel's tangent plane (within 1 % of the distance + 2
+    // units) and face the same way.  The per-pixel rotation of the AO
+    // directions averages out, edges stay.
+    omw_In vec2 omw_TexCoord;
+
+    vec3 viewAt(vec2 uv, float z)
+    {
+        vec2 ndc = uv * 2.0 - 1.0;
+        return vec3((ndc.x + omw.projectionMatrix[2][0]) * z / omw.projectionMatrix[0][0],
+                    (ndc.y + omw.projectionMatrix[2][1]) * z / omw.projectionMatrix[1][1], -z);
+    }
+
+    void main()
+    {
+        vec2 uv = omw_TexCoord;
+        vec4 c = omw_Texture2D(@CMRT@_gi, uv);
+        float zc = omw_Texture2D(@CMRT@_zp, uv).r;
+        if (zc > 0.99 * omw.far)
+        {
+            omw_FragColor = c;
+            return;
+        }
+        vec3 Pc = viewAt(uv, zc);
+        vec3 Nc = normalize(mat3(omw.viewMatrix) * omw_GetNormalsWorldSpace(uv) + vec3(1e-6));
+        vec2 stepUv = vec2(2.0 * omw.rcpResolution.x, 0.0);
+        vec4 acc = c;
+        float ws = 1.0;
+        for (int i = -4; i <= 4; ++i)
+        {
+            if (i == 0)
+                continue;
+            vec2 u = uv + float(i) * stepUv;
+            if (any(lessThan(u, vec2(0.0))) || any(greaterThan(u, vec2(1.0))))
+                continue;
+            float z = omw_Texture2D(@CMRT@_zp, u).r;
+            float dp = abs(dot(viewAt(u, z) - Pc, Nc));
+            float wp = clamp(1.0 - dp / (0.01 * zc + 2.0), 0.0, 1.0);
+            vec3 Nn = normalize(mat3(omw.viewMatrix) * omw_GetNormalsWorldSpace(u) + vec3(1e-6));
+            float wn = pow(clamp(dot(Nn, Nc), 0.0, 1.0), 8.0);
+            float w = exp(-0.125 * float(i * i)) * wp * wn;
+            acc += w * omw_Texture2D(@CMRT@_gi, u);
+            ws += w;
+        }
+        omw_FragColor = acc / ws;
+    }
+}
+
+fragment gby(target=@CMRT@_gi, rt1=@CMRT@_gi2, rt2=@CMRT@_zp) {
+    // Denoising of the screen AO and GI (vertical half of a separable
+    // 9x9 filter at half resolution, about 18x18 screen pixels): Gaussian
+    // weights (sigma 2 texels) times "same surface": the neighbour has to
+    // lie on the pixel's tangent plane (within 1 % of the distance + 2
+    // units) and face the same way.  The per-pixel rotation of the AO
+    // directions averages out, edges stay.
+    omw_In vec2 omw_TexCoord;
+
+    vec3 viewAt(vec2 uv, float z)
+    {
+        vec2 ndc = uv * 2.0 - 1.0;
+        return vec3((ndc.x + omw.projectionMatrix[2][0]) * z / omw.projectionMatrix[0][0],
+                    (ndc.y + omw.projectionMatrix[2][1]) * z / omw.projectionMatrix[1][1], -z);
+    }
+
+    void main()
+    {
+        vec2 uv = omw_TexCoord;
+        vec4 c = omw_Texture2D(@CMRT@_gi2, uv);
+        float zc = omw_Texture2D(@CMRT@_zp, uv).r;
+        if (zc > 0.99 * omw.far)
+        {
+            omw_FragColor = c;
+            return;
+        }
+        vec3 Pc = viewAt(uv, zc);
+        vec3 Nc = normalize(mat3(omw.viewMatrix) * omw_GetNormalsWorldSpace(uv) + vec3(1e-6));
+        vec2 stepUv = vec2(0.0, 2.0 * omw.rcpResolution.y);
+        vec4 acc = c;
+        float ws = 1.0;
+        for (int i = -4; i <= 4; ++i)
+        {
+            if (i == 0)
+                continue;
+            vec2 u = uv + float(i) * stepUv;
+            if (any(lessThan(u, vec2(0.0))) || any(greaterThan(u, vec2(1.0))))
+                continue;
+            float z = omw_Texture2D(@CMRT@_zp, u).r;
+            float dp = abs(dot(viewAt(u, z) - Pc, Nc));
+            float wp = clamp(1.0 - dp / (0.01 * zc + 2.0), 0.0, 1.0);
+            vec3 Nn = normalize(mat3(omw.viewMatrix) * omw_GetNormalsWorldSpace(u) + vec3(1e-6));
+            float wn = pow(clamp(dot(Nn, Nc), 0.0, 1.0), 8.0);
+            float w = exp(-0.125 * float(i * i)) * wp * wn;
+            acc += w * omw_Texture2D(@CMRT@_gi2, u);
+            ws += w;
+        }
+        omw_FragColor = acc / ws;
+    }
+}
+
 fragment out(rt1=@CMRT@_fin, rt2=@CMRT@_gi) {
     // the main pass draws into @CMRT@_fin (kept for the next frame's ssgi
     // pass); this copies it to the screen.
@@ -481,7 +594,8 @@ fragment out(rt1=@CMRT@_fin, rt2=@CMRT@_gi) {
         if (uDebug > 10.5 && uDebug < 12.5)
         {
             // 11: screen AO (white = open), 12: screen GI as light on white
-            // surfaces; unfiltered (half resolution, rotating pattern).
+            // surfaces; after the half resolution filter (gbx, gby), before the
+            // main pass's 5x5 at full resolution.
             // Drawn here so that the main pass keeps drawing the normal frame
             // the screen GI reads in the next frame.
             vec4 g = omw_Texture2D(@CMRT@_gi, omw_TexCoord);

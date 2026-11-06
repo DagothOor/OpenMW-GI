@@ -30,7 +30,7 @@ uniform_float uContactThickness {
 uniform_float uDebug {
     default = 0.0;
     min = 0.0;
-    max = 13.0;
+    max = 14.0;
     step = 1.0;
     static = false;
     description = "Diagnostic view, set from the game (Options, Scripts, InteriorGI, list with names). 0 normal, 1 baked lamp light with shadows, 2 visibility of lamp 0, 3 brightness of lamp 0, 4 factor on the engine light (+-2 EV), 5 baked bounce, 6 shadow map depth of lamp 0, 7 baked direct share, 8 lights not known at bake time, 9 engine light only, 10 indirect light only, 11 near field occlusion, 12 near field light, 13 shares of the light (red direct, green baked indirect, blue screen GI).";
@@ -713,6 +713,12 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                 omw_FragColor = vec4(100.0 * yDir / yTot, 100.0 * yBake / yTot, 100.0 * yNear / yTot, 1.0);
             return;
         }
+        if (uDebug > 13.5)
+        {   // 14: screen space shadows of the lamps (filtered mask, white = no
+            // shadow), to see whether a missing shadow is missing there
+            omw_FragColor.rgb = vec3(cm.y) * IGI_HEADROOM;
+            return;
+        }
         if (uDebug > 12.5)
         {   // 13: shares of the light: red direct, green baked indirect (after
             // the screen AO), blue screen GI; brightness = all the light, as
@@ -793,7 +799,7 @@ technique {
     description = "Baked physical interior lighting: @CELL@";
     author = "InteriorGI";
     version = "0.6";
-    passes = flick, cmask, zd2, zd3, zd4, zpk, ssgi, main, out;
+    passes = flick, cmask, zd2, zd3, zd4, zpk, ssgi, gbx, gby, main, out;
     pass_normals = true;
     pass_lights = true;
     dynamic = true;
