@@ -24,7 +24,7 @@ DEFAULTS = {
     "albedo": "", "albedo_suffix": "",
     "cells": "vivec*", "skip_existing": True, "phys_flames": True,
     "regions": "", "boxes": "1,-15,6,-8", "grids": "", "pad": "0",
-    "spacing": "128", "rays": "128", "bounces": "3", "suns": "9", "hor": "32", "hor_fmt": "sdf",
+    "spacing": "128", "rays": "128", "bounces": "3", "suns": "9", "hor": "32", "hor_fmt": "moments",
     "vc_out": r"D:\SteamLibrary\steamapps\common\Morrowind\mods\VertexColorFix",
     "vanilla_dirs": r"D:\SteamLibrary\steamapps\common\Morrowind\mods\optimization patch",
     "ao_out": r"D:\SteamLibrary\steamapps\common\Morrowind\mods\AOBaked",
@@ -88,7 +88,7 @@ def build_command(job, s):
     if job == "exteriors":
         cmd = py + [os.path.join(HERE, "bake_exteriors.py"), "--cfg", s["cfg"], "--out", s["out"],
                     "--spacing", s["spacing"], "--rays", s["rays"], "--bounces", s["bounces"], "--suns", s["suns"], "--horizon-spacing", s.get("hor", "32"),
-                    "--horizon-format", s.get("hor_fmt") or "sdf",
+                    "--horizon-format", s.get("hor_fmt") or "moments",
                     "--pad", s["pad"]]
         for r in lines(s["regions"]):
             cmd += ["--region", r]
@@ -240,7 +240,8 @@ button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:
 <div><label>Положений солнца</label><input type=text id=suns></div>
 <div><label>Шаг карты теней от солнца (0 = без неё)</label><input type=text id=hor></div>
 <div><label>Формат карты теней от солнца</label><select id=hor_fmt>
-<option value=sdf>расстояние до края (ровные края, шаг 32)</option>
+<option value=moments>моменты восхода и захода (4 байта, как биты)</option>
+<option value=sdf>расстояние до края (вчетверо больше)</option>
 <option value=bits>биты (старый, шаг 16)</option></select></div></div>
 <button onclick="run('exteriors')">Запечь экстерьеры</button></section>
 

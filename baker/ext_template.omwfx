@@ -271,7 +271,9 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
     // 0: one bit per sun position (the older format), 1: distance to the
     // shadow edge, 4 bits per sun position in 4 texels side by side
     // (horizon.py, "distance format"), 2: the same with the share of thin
-    // features of each point in the last nibble
+    // features of each point in the last nibble, 3: moments (up to 4
+    // orbit values per point where the sun comes out or goes behind
+    // something, horizon.py "moment format")
     #define IGI_HOR_SDF @HSDF@
     // 1 in the cell variants written by far.py (pass igifar, render target _far)
     #define IGI_FAR 0
@@ -514,7 +516,7 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
         return mod(floor(c / exp2(b) + 0.001), 2.0);
     }
 
-#if IGI_HOR_SDF
+#if IGI_HOR_SDF == 1 || IGI_HOR_SDF == 2
     // distance format: the 4-bit value (1..15, 0 = no data) of sun position
     // k of the point at atlas position a (its first page)
     float horNibble(vec4 t, float j)
@@ -571,7 +573,7 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
     {
         found = 0.0;
         thin = 0.0;
-#if IGI_HORIZON && IGI_HOR_SDF
+#if IGI_HORIZON && (IGI_HOR_SDF == 1 || IGI_HOR_SDF == 2)
         vec3 q = (P - HOR_ORIGIN) / HOR_SPACING;
         vec3 b0 = floor(q);
         vec3 f = q - b0;
@@ -601,7 +603,7 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
             if (domeShare > 0.01)
                 d = mix(d, (horDomeSdf(a) - 0.5) * 2.0 * HOR_SDF_MAX, domeShare);
             sum += w * d;
-#if IGI_HOR_SDF >= 2
+#if IGI_HOR_SDF == 2
             thin += w * horNibble(horPage(a, 3.0), 7.0) / 15.0;   // version 2: thin share in the last nibble
 #endif
             wsum += w;
@@ -622,7 +624,7 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
     vec4 moonDistSdf(vec3 P, vec3 arcM, vec3 arcS, out float found)
     {
         found = 0.0;
-#if IGI_HORIZON && IGI_HOR_SDF
+#if IGI_HORIZON && (IGI_HOR_SDF == 1 || IGI_HOR_SDF == 2)
         vec3 q = (P - HOR_ORIGIN) / HOR_SPACING;
         vec3 b0 = floor(q);
         vec3 f = q - b0;
@@ -665,6 +667,80 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
         }
 #endif
         return vec4(1e4, 1e4, 1.0, 1.0);
+    }
+#endif
+
+#if IGI_HORIZON && IGI_HOR_SDF == 3
+    // Moment format: signed time (orbit units) from the current orbit o to
+    // the nearest moment of a point, + where the sun is seen now, - where
+    // not (texel v = bytes: orbit -1..1 -> 1..254, 255 unused).  Before the
+    // first moment the sun is below the horizon.  z: share of the day lit.
+    vec2 horTau(vec4 v, float o)
+    {
+        float tau = 2.0;
+        float lit = 0.0;
+        float day = 0.0;
+        float last = -1.0;
+        for (int i = 0; i < 4; ++i)
+        {
+            float b = i == 0 ? v.r : (i == 1 ? v.g : (i == 2 ? v.b : v.a));
+            if (b > 254.5)
+                continue;
+            float m = b / 255.0 * 2.0 - 1.0;
+            if (mod(float(i), 2.0) > 0.5)
+                day += m - last;
+            last = m;
+            if (m <= o)
+                lit = 1.0 - lit;
+            tau = min(tau, abs(o - m));
+        }
+        return vec2(lit > 0.5 ? tau : -tau, 0.5 * day);
+    }
+
+    // signed time to the shadow edge at P for the orbit o, interpolated over
+    // the 8 grid points around P (read at P: the bake passes back faces, see
+    // horizon._vis), turned into game units by its slope in space; z of
+    // the result: share of the day lit (sky dome stand-in)
+    vec2 horMomDist(vec3 P, float o, out float found)
+    {
+        found = 0.0;
+        vec3 q = (P - HOR_ORIGIN) / HOR_SPACING;
+        vec3 b0 = floor(q);
+        vec3 f = q - b0;
+        float sum = 0.0, dsum = 0.0, wsum = 0.0;
+        vec3 g = vec3(0.0);
+        for (int c = 0; c < 8; ++c)
+        {
+            vec3 oc = vec3(float(c - (c / 2) * 2), float(c / 2 - (c / 4) * 2), float(c / 4));
+            vec3 gp = b0 + oc;
+            if (any(lessThan(gp, vec3(0.0))) || any(greaterThanEqual(gp, HOR_DIMS)))
+                continue;
+            vec3 w3 = mix(1.0 - f, f, oc);
+            float w = w3.x * w3.y * w3.z;
+            if (w <= 0.0)
+                continue;
+            vec3 br = floor(gp / HBR);
+            vec4 ind = omw_Texture3D(igiHInd, (br + 0.5) / HOR_BDIMS);
+            if (ind.w < 0.5)
+                continue;
+            vec3 a = floor(ind.xyz * 255.0 + 0.5) * HBR + (gp - br * HBR);
+            vec4 v = floor(omw_Texture3D(igiHor, (a + 0.5) / HOR_ADIMS) * 255.0 + 0.5);
+            if (dot(v, vec4(1.0)) < 0.5)
+                continue;   // no data (inside a wall)
+            vec2 t = horTau(v, o);
+            sum += w * t.x;
+            dsum += w * t.y;
+            wsum += w;
+            g += vec3((oc.x * 2.0 - 1.0) * w3.y * w3.z, (oc.y * 2.0 - 1.0) * w3.x * w3.z,
+                      (oc.z * 2.0 - 1.0) * w3.x * w3.y) * t.x;
+        }
+        if (wsum < 1e-4)
+            return vec2(1e4, 1.0);
+        found = 1.0;
+        float tau = sum / wsum;
+        float slope = length(g / wsum) / HOR_SPACING;   // orbit per game unit
+        float d = slope > 1e-7 ? tau / slope : (tau > 0.0 ? 1e4 : -1e4);
+        return vec2(d, dsum / wsum);
     }
 #endif
 
@@ -781,7 +857,23 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
     float horizonShadow(vec3 P, vec3 N, float orbit, float spread, float domeShare, float Wpen, out float found)
     {
         found = 0.0;
-#if IGI_HOR_SDF
+#if IGI_HOR_SDF == 3
+        {
+            // moment format: the distance is exact between the grid points and
+            // in time; penumbra half width as below
+            float fe;
+            vec2 de = horMomDist(P, orbit, fe);
+            if (fe < 0.5)
+                return 1.0;
+            found = 1.0;
+            float We = HOR_SPACING * (0.05 + 0.45 * clamp(spread, 0.0, 1.0));
+            if (Wpen > 0.0)
+                We = Wpen;
+            We = max(We, 0.5);
+            return mix(smoothstep(-We, We, de.x), de.y, clamp(domeShare, 0.0, 1.0));
+        }
+#endif
+#if IGI_HOR_SDF == 1 || IGI_HOR_SDF == 2
         {
             // distance format: the distance is already exact between the grid
             // points, no averaging; the penumbra half width as below, at most
@@ -875,7 +967,21 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
     vec2 moonShadows(vec3 P, vec3 N, vec3 arcM, vec3 arcS, out float found)
     {
         found = 0.0;
-#if IGI_HOR_SDF
+#if IGI_HOR_SDF == 3
+        {
+            float fm, fs2;
+            vec2 dm = horMomDist(P, arcM.x, fm);
+            vec2 ds = horMomDist(P, arcS.x, fs2);
+            if (fm < 0.5)
+                return vec2(1.0);
+            found = 1.0;
+            float wM = max(HOR_SPACING * (0.1 + 0.5 * arcM.y), 0.5);
+            float wS = max(HOR_SPACING * (0.1 + 0.5 * arcS.y), 0.5);
+            return vec2(mix(smoothstep(-wM, wM, dm.x), dm.y, clamp(arcM.z, 0.0, 1.0)),
+                        mix(smoothstep(-wS, wS, ds.x), ds.y, clamp(arcS.z, 0.0, 1.0)));
+        }
+#endif
+#if IGI_HOR_SDF == 1 || IGI_HOR_SDF == 2
         {
             // distance format: penumbra from the moon's disc and how far it is
             // off the arc (arc.y, in baked steps), the dome as for the bits

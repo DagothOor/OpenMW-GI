@@ -37,6 +37,23 @@ along x in the atlas): page p, channel c, low/high nibble = position
 8 p + 2 c + 0/1; nibble q = 1..15 -> distance (q - 8) / 7 * SDF_MAX,
 q = 0: no data (inside a wall).  Coarser grid (32 units) than the bit
 format (16): the same edge quality takes 8x fewer points.
+
+Moment format (fmt="moments"): a true horizon map along the sun's arc.
+Each point keeps the orbit values at which the sun comes out or goes
+behind something, up to EVT_MAX = 4 of them, one byte each (orbit -1..1
+-> 1..254, 255 = unused, all four 0 = no data).  Before the first moment
+the sun is below the horizon, so the moments alternate rise, set, rise,
+set.  They are found from the 31 sampled positions and refined by
+bisection along the arc (to ~0.1 deg); if there are more than four, the
+shortest stretches of light or shadow inside the day are dropped first
+(a pole's shadow running over the point), the long ones (dawn, the
+shadow of a house, dusk) stay: measured on Caldera with 241 sun
+positions, 0.065 % of point x time wrong.  The shader interpolates
+between the grid points the signed time to the nearest moment (+ lit),
+which is unbounded: the edge moves continuously however fast the
+shadow runs, and a straight wall casts a straight edge.  The field is
+read at the surface point itself (back faces passed as in the distance
+format).  4 bytes per point, as the bit format.
 """
 import math
 import time
@@ -52,6 +69,8 @@ CELL = 8192.0
 SDF_MAX = 1.5     # cells: distances are clamped to this
 SDF_BISECT = 4    # bisection steps: the edge to 1/16 cell
 SDF_PASS = 1.5    # cells: back faces this close are passed through (see _vis)
+EVT_MAX = 4        # moments per point (moment format)
+EVT_BISECT = 6     # bisection steps along the arc between two sampled positions
 SDF_CONSISTENT = False  # consistent_sdf: measured worse on the box test, kept off
 THIN_WIDTH = 1.25 # cells: a band of light or shadow narrower than this is "thin"
 
@@ -251,6 +270,77 @@ _NB = np.array([(x, y, z) for x in (-1, 0, 1) for y in (-1, 0, 1) for z in (-1, 
 
 
 @njit(parallel=True, cache=True)
+def trace_moments(pts, bits, valid, orbits, h, match_sun, verts, tris, uv, col, tmat, town,
+                  mat_tex, mat_flags, mat_thr, atlas, bmin, bmax, ba, bb, order):
+    """Moment format (see the module doc): (P, EVT_MAX) bytes."""
+    P = pts.shape[0]
+    S = orbits.shape[0]
+    out = np.full((P, EVT_MAX), 9.0, np.float64)   # 9 = unused, nan = no data
+    for p in prange(P):
+        if not valid[p]:
+            out[p, :] = np.nan
+            continue
+        # moments: between sampled positions where the bit changes
+        mom = np.empty(64, np.float64)
+        nm = 0
+        prev = 0                      # dark before the first position (sun below)
+        for st in range(S + 1):
+            cur = ((bits[p] >> st) & 1) if st < S else 0
+            if cur != prev and nm < 64:
+                if st == 0 or st == S:
+                    o = orbits[0] if st == 0 else orbits[S - 1]
+                else:
+                    lo = orbits[st - 1]; hi = orbits[st]
+                    for it in range(EVT_BISECT):
+                        m = 0.5 * (lo + hi)
+                        v = 400.0 * m
+                        dz = 400.0 - abs(v) if match_sun else 100.0
+                        dl = math.sqrt(v * v + 75.0 * 75.0 + dz * dz)
+                        d = np.array([v / dl, -75.0 / dl, dz / dl])
+                        if d[2] <= 0.0:
+                            vis = 0
+                        else:
+                            vis = _vis(pts[p, 0], pts[p, 1], pts[p, 2], d, SDF_PASS * h, verts, tris, uv, col,
+                                       tmat, town, mat_tex, mat_flags, mat_thr, atlas, bmin, bmax, ba, bb, order,
+                                       p * 991 + st * 13 + it)
+                        if vis == prev:
+                            lo = m
+                        else:
+                            hi = m
+                    o = 0.5 * (lo + hi)
+                mom[nm] = o
+                nm += 1
+                prev = cur
+        # too many: merge the shortest stretch inside the day (between two
+        # moments, not the first or the last) into its neighbours
+        while nm > EVT_MAX:
+            best = -1
+            bl = 1e9
+            for i in range(1, nm - 2):
+                ln = mom[i + 1] - mom[i]
+                if ln < bl:
+                    bl = ln
+                    best = i
+            if best < 0:
+                break
+            for i in range(best, nm - 2):
+                mom[i] = mom[i + 2]
+            nm -= 2
+        for i in range(EVT_MAX):
+            if i < nm:
+                out[p, i] = mom[i]
+    return out
+
+
+def moment_bytes(mf):
+    """(P, EVT_MAX) orbit values (9 unused, nan no data) -> bytes"""
+    q = np.clip(np.rint((mf * 0.5 + 0.5) * 255.0), 1, 254)
+    q = np.where(mf > 2.0, 255, q)
+    q = np.where(np.isnan(mf), 0, q)
+    return q.astype(np.uint8)
+
+
+@njit(parallel=True, cache=True)
 def refine_sdf(pts, gi, bits, valid, bid, ptab, sdirs, h, nb, verts, tris, uv, col, tmat, town,
                mat_tex, mat_flags, mat_thr, atlas, bmin, bmax, ba, bb, order):
     """Signed distance (cells) to the shadow edge per point and sun position.
@@ -392,8 +482,10 @@ def sdf_nibbles(dist, valid, thin):
     return out
 
 
-def bake_horizon(sc, lands, lo, hi, h=32.0, match_sun=True, sdf=False, log=print, keep_dist=False):
-    """Horizon data for the block [lo, hi] (x, y, game units)."""
+def bake_horizon(sc, lands, lo, hi, h=32.0, match_sun=True, sdf=False, log=print, keep_dist=False, moments=False):
+    """Horizon data for the block [lo, hi] (x, y, game units).
+    sdf: distance format, moments: moment format (see the module doc)."""
+    passthrough = sdf or moments
     v = sc["verts"]
     inside = (v[:, 0] >= lo[0]) & (v[:, 0] <= hi[0]) & (v[:, 1] >= lo[1]) & (v[:, 1] <= hi[1])
     zlo = v[inside, 2].min() - h
@@ -423,7 +515,7 @@ def bake_horizon(sc, lands, lo, hi, h=32.0, match_sun=True, sdf=False, log=print
     gh = heights_at(R, rorg, pts[:, 0], pts[:, 1])
     # (the distance format keeps the layer just under the ground: it carries
     # the ground's visibility, see _vis, so the shader can read at the surface)
-    above = pts[:, 2] > gh - 2.0 - (SDF_PASS * h if sdf else 0.0)
+    above = pts[:, 2] > gh - 2.0 - (SDF_PASS * h if passthrough else 0.0)
     gi = gi[above]; pts = pts[above]
     log(f"  horizon: {len(pts)} points, spacing {h:g} ({len(nz)} bricks, {time.time() - t0:.1f}s)")
     orbits, sd = orbit_dirs(match_sun)
@@ -431,9 +523,23 @@ def bake_horizon(sc, lands, lo, hi, h=32.0, match_sun=True, sdf=False, log=print
     vals = trace_horizon(np.ascontiguousarray(pts), sd, orbits,
                          sc["verts"], sc["tris"], sc["uv"], sc["col"], sc["tmat"], sc["town"],
                          sc["mat_tex"], sc["mat_flags"], sc["mat_thr"], sc["atlas"],
-                         sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"], SDF_PASS * h if sdf else 0.0)
+                         sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"], SDF_PASS * h if passthrough else 0.0)
     log(f"  horizon traced in {time.time() - t0:.1f}s, "
         f"{float((vals[:, 3] >= 128).mean()) * 100:.0f} % of the points outside walls")
+    if moments:
+        valid = vals[:, 3] >= 128
+        bits = (vals[:, 0].astype(np.int64) | (vals[:, 1].astype(np.int64) << 8) |
+                (vals[:, 2].astype(np.int64) << 16) | ((vals[:, 3].astype(np.int64) & 127) << 24))
+        t0 = time.time()
+        mv = trace_moments(np.ascontiguousarray(pts), bits, valid, orbits, float(h), bool(match_sun),
+                           sc["verts"], sc["tris"], sc["uv"], sc["col"], sc["tmat"], sc["town"],
+                           sc["mat_tex"], sc["mat_flags"], sc["mat_thr"], sc["atlas"],
+                           sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"])
+        log(f"  horizon moments in {time.time() - t0:.1f}s")
+        out = dict(origin=origin, spacing=float(h), dims=dims, idx=gi, vals=moment_bytes(mv), valid=valid, moments=True)
+        if keep_dist:
+            out["mf"] = mv
+        return out
     if not sdf:
         return dict(origin=origin, spacing=float(h), dims=dims, idx=gi, vals=vals, sdf=False)
     valid = vals[:, 3] >= 128
@@ -472,7 +578,7 @@ def pack(hres):
     """-> indirection volume (Z,Y,X,4) uint8, atlas volume (Z,Y,X,4) uint8, info.
     Distance format: 4 texels (pages) per point side by side along x."""
     sdf = bool(hres.get("sdf"))
-    ok = hres["valid"] if sdf else hres["vals"][:, 3] >= 128
+    ok = hres["valid"] if (sdf or hres.get("moments")) else hres["vals"][:, 3] >= 128
     gi, vals = hres["idx"][ok], hres["vals"][ok]
     bdims = (hres["dims"] + BR - 1) // BR
     b = gi // BR

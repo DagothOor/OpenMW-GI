@@ -77,7 +77,7 @@ def cut_cell(R, cx, cy):
     on +x and +y: (index (X, Y, Z, 4), atlas (X, Y, Z, 4), constants) or None"""
     h = R["spacing"]
     nb = int(round(CELL / (BR * h)))
-    pages = 4 if R["fmt"] > 0 else 1
+    pages = 4 if R["fmt"] in (1, 2) else 1
     ox, oy = R["origin"][0], R["origin"][1]
     bx0 = int(round((cx * CELL - ox) / (BR * h)))
     by0 = int(round((cy * CELL - oy) / (BR * h)))
@@ -123,7 +123,7 @@ FAR_PASS = r"""fragment igifar(target=@CMRT@_far) {
     omw_In vec2 omw_TexCoord;
     const int FN = @FN@;
     const vec4 FC_ORG[FN] = vec4[FN](@FORG@);    // origin xyz, spacing
-    const vec4 FC_DIM[FN] = vec4[FN](@FDIM@);    // points xyz, format (0 bits, 1/2 distance)
+    const vec4 FC_DIM[FN] = vec4[FN](@FDIM@);    // points xyz, format (0 bits, 1/2 distance, 3 moments)
     const vec4 FC_BD[FN] = vec4[FN](@FBD@);      // bricks xyz
     const vec4 FC_AD[FN] = vec4[FN](@FAD@);      // atlas xyz
     const float FHBR = 4.0;
@@ -189,7 +189,7 @@ FAR_PASS = r"""fragment igifar(target=@CMRT@_far) {
         float ks = clamp(orbit * 0.5 + 0.5, 0.0, 1.0) * 30.0;
         float k0 = min(floor(ks), 29.0);
         float kf = clamp(ks - k0, 0.0, 1.0);
-        vec3 Q = P;
+        vec3 Q = P;   // distance and moment formats: read at the surface point
         if (fmt < 0.5)
         {
             // bits: read off the surface, towards the sun (as horizonDist)
@@ -215,6 +215,7 @@ FAR_PASS = r"""fragment igifar(target=@CMRT@_far) {
                 continue;
             vec3 w3 = mix(1.0 - f, f, o);
             float nw = fmt < 0.5 ? clamp(dot(org + g * h - P, N) / h + 0.25, 0.0, 1.0) : 1.0;
+            bool momf = fmt > 2.5;
             float w = w3.x * w3.y * w3.z * nw;
             if (w <= 0.0)
                 continue;
@@ -224,7 +225,30 @@ FAR_PASS = r"""fragment igifar(target=@CMRT@_far) {
                 continue;
             vec3 a = floor(ind.xyz * 255.0 + 0.5) * FHBR + (g - br * FHBR);
             float s0, s1;
-            if (fmt < 0.5)
+            if (momf)
+            {
+                // moments: signed time to the nearest moment (horTau in the main pass)
+                vec4 v = floor(fHor(c, (a + 0.5) / ad) * 255.0 + 0.5);
+                if (dot(v, vec4(1.0)) < 0.5)
+                    continue;
+                float tau = 2.0, lit = 0.0;
+                for (int i = 0; i < 4; ++i)
+                {
+                    float b = i == 0 ? v.r : (i == 1 ? v.g : (i == 2 ? v.b : v.a));
+                    if (b > 254.5)
+                        continue;
+                    float m = b / 255.0 * 2.0 - 1.0;
+                    if (m <= orbit)
+                        lit = 1.0 - lit;
+                    tau = min(tau, abs(orbit - m));
+                }
+                s0 = lit > 0.5 ? tau : -tau;
+                s1 = s0;
+                vec3 dg = vec3((o.x * 2.0 - 1.0) * w3.y * w3.z, (o.y * 2.0 - 1.0) * w3.x * w3.z,
+                               (o.z * 2.0 - 1.0) * w3.x * w3.y);
+                g0 += dg * s0;
+            }
+            else if (fmt < 0.5)
             {
                 vec4 v = floor(fHor(c, (a + 0.5) / ad) * 255.0 + 0.5);
                 if (v.a < 128.0)
@@ -260,7 +284,15 @@ FAR_PASS = r"""fragment igifar(target=@CMRT@_far) {
         float inv = 1.0 / wsum;
         float d;
         float wmax;
-        if (fmt < 0.5)
+        if (fmt > 2.5)
+        {
+            float slope = length(g0 * inv) / h;
+            float tau = sum0 * inv;
+            d = slope > 1e-7 ? tau / slope : (tau > 0.0 ? 1e4 : -1e4);
+            wmax = 1e4;
+            thin = 0.0;
+        }
+        else if (fmt < 0.5)
         {
             // value and slope of the bit field -> distance to the 0.5 line
             float lim = 4.0 * h;
