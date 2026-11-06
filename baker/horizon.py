@@ -52,6 +52,8 @@ CELL = 8192.0
 SDF_MAX = 1.5     # cells: distances are clamped to this
 SDF_BISECT = 4    # bisection steps: the edge to 1/16 cell
 SDF_PASS = 1.5    # cells: back faces this close are passed through (see _vis)
+SDF_CONSISTENT = False  # consistent_sdf: measured worse on the box test, kept off
+THIN_WIDTH = 1.25 # cells: a band of light or shadow narrower than this is "thin"
 
 
 def sun_dir(o, match_sun=True):
@@ -254,19 +256,30 @@ def refine_sdf(pts, gi, bits, valid, bid, ptab, sdirs, h, nb, verts, tris, uv, c
     """Signed distance (cells) to the shadow edge per point and sun position.
     bid[brick] = brick number or -1, ptab[brick number, lx, ly, lz] = point or -1.
     For every one of the 26 neighbours with the other visibility the
-    crossing is found by bisection.  Distance: the
-    smaller of the nearest crossing (26 directions: at most ~8 % too far)
-    and the plane through the crossings on the three axes."""
+    crossing is found by bisection.  Distance: the smaller of the nearest
+    crossing (26 directions: at most ~8 % too far) and the plane through
+    the crossings on the three axes.
+    Also returns the crossings towards the +x, +y, +z neighbours (fraction
+    of the edge, -1 = none; for consistent_sdf) and per point the share of
+    sun positions at which it lies in a band thinner than THIN_WIDTH cells
+    along some axis (a crossing on both sides: a branch, a gap)."""
     P = pts.shape[0]
     S = sdirs.shape[0]
     out = np.zeros((P, S), np.float32)
+    cr = np.full((P, S, 3), -1.0, np.float32)
+    thin = np.zeros(P, np.float32)
     nbx, nby, nbz = bid.shape[0], bid.shape[1], bid.shape[2]
     for p in prange(P):
         if not valid[p]:
             continue
+        nthin = 0
+        nsun = 0
         for st in range(S):
+            if sdirs[st, 2] > 0.0:
+                nsun += 1
             vp = (bits[p] >> st) & 1
-            tax = np.full(3, 1e9)
+            tpos = np.full(3, 1e9)
+            tneg = np.full(3, 1e9)
             tmin = 1e9
             for j in range(nb.shape[0]):
                 q0 = gi[p, 0] + nb[j, 0]; q1 = gi[p, 1] + nb[j, 1]; q2 = gi[p, 2] + nb[j, 2]
@@ -294,30 +307,86 @@ def refine_sdf(pts, gi, bits, valid, bid, ptab, sdirs, h, nb, verts, tris, uv, c
                         lo = m
                     else:
                         hi = m
-                tc = max(0.5 * (lo + hi), 1.0 / 32.0) * L
+                tf = max(0.5 * (lo + hi), 1.0 / 32.0)
+                tc = tf * L
                 tmin = min(tmin, tc)
                 if L < 1.5:
                     for a in range(3):
-                        if nb[j, a] != 0:
-                            tax[a] = min(tax[a], tc)
+                        if nb[j, a] > 0:
+                            tpos[a] = tc
+                            cr[p, st, a] = tf
+                        elif nb[j, a] < 0:
+                            tneg[a] = tc
             inv2 = 0.0
+            isthin = False
             for a in range(3):
-                if tax[a] < 1e8:
-                    inv2 += 1.0 / (tax[a] * tax[a])
+                ta = min(tpos[a], tneg[a])
+                if ta < 1e8:
+                    inv2 += 1.0 / (ta * ta)
+                if tpos[a] + tneg[a] < THIN_WIDTH:
+                    isthin = True
+            if isthin:
+                nthin += 1
             d = tmin
             if inv2 > 0.0:
                 d = min(d, 1.0 / math.sqrt(inv2))
             d = min(d, SDF_MAX)
             out[p, st] = d if vp == 1 else -d
+        thin[p] = nthin / max(nsun, 1)
+    return out, cr, thin
+
+
+@njit(parallel=True, cache=True)
+def consistent_sdf(dist, cr, nbr, valid):
+    """Adjust the distances so that the linear interpolation along every
+    grid edge with a measured crossing changes sign exactly there.  A
+    Euclidean distance field interpolated trilinearly rounds the corners of
+    a shadow (the distance to a corner is a circle); with the crossings
+    honoured the edge passes through the measured points on the cell edges
+    and a corner is cut inside one cell at most.  For an edge p -> n with
+    the crossing at t and the Euclidean difference D = d_n - d_p, the values
+    -t D and (1 - t) D change sign at t and keep the slope; a point on
+    several such edges takes their mean (and a little of its Euclidean
+    value).  nbr[p, a] = the point at +1 on axis a, or -1."""
+    P, S = dist.shape
+    out = dist.copy()
+    for st in prange(S):
+        acc = np.zeros(P)
+        cnt = np.zeros(P)
+        for p in range(P):
+            if not valid[p]:
+                continue
+            for a in range(3):
+                t = cr[p, st, a]
+                n = nbr[p, a]
+                if t < 0.0 or n < 0:
+                    continue
+                D = dist[n, st] - dist[p, st]
+                acc[p] += -t * D
+                cnt[p] += 1.0
+                acc[n] += (1.0 - t) * D
+                cnt[n] += 1.0
+        for p in range(P):
+            if cnt[p] <= 0.0:
+                continue
+            d0 = dist[p, st]
+            v = (acc[p] + 0.25 * d0) / (cnt[p] + 0.25)
+            if d0 > 0.0:
+                v = max(v, 0.02)
+            else:
+                v = min(v, -0.02)
+            out[p, st] = min(max(v, -SDF_MAX), SDF_MAX)
     return out
 
 
-def sdf_nibbles(dist, valid):
-    """(P, S) distances in cells -> (P, 16) bytes, see the module doc"""
+def sdf_nibbles(dist, valid, thin):
+    """(P, S) distances in cells -> (P, 16) bytes, see the module doc;
+    nibble 31 (the last of page 3): thin share 0..15"""
     P, S = dist.shape
     q = np.clip(np.rint(dist / SDF_MAX * 7.0 + 8.0), 1, 15).astype(np.uint8)
     q32 = np.full((P, 32), 8, np.uint8)
     q32[:, :S] = q
+    q32[:, 31] = np.clip(np.rint(thin * 15.0), 0, 15).astype(np.uint8)
     out = (q32[:, 0::2] | (q32[:, 1::2] << 4)).astype(np.uint8)   # (P, 16): byte j = positions 2j, 2j+1
     out[~valid] = 0
     return out
@@ -375,13 +444,24 @@ def bake_horizon(sc, lands, lo, hi, h=32.0, match_sun=True, sdf=False, log=print
     kb = bid32[gi[:, 0] // BR, gi[:, 1] // BR, gi[:, 2] // BR]
     ptab[kb, gi[:, 0] % BR, gi[:, 1] % BR, gi[:, 2] % BR] = np.arange(len(gi), dtype=np.int32)
     t0 = time.time()
-    dist = refine_sdf(np.ascontiguousarray(pts), np.ascontiguousarray(gi), bits, valid, bid32, ptab, sd, float(h), _NB,
-                      sc["verts"], sc["tris"], sc["uv"], sc["col"], sc["tmat"], sc["town"],
-                      sc["mat_tex"], sc["mat_flags"], sc["mat_thr"], sc["atlas"],
-                      sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"])
+    dist, cr, thin = refine_sdf(np.ascontiguousarray(pts), np.ascontiguousarray(gi), bits, valid, bid32, ptab, sd,
+                                float(h), _NB, sc["verts"], sc["tris"], sc["uv"], sc["col"], sc["tmat"], sc["town"],
+                                sc["mat_tex"], sc["mat_flags"], sc["mat_thr"], sc["atlas"],
+                                sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"])
     edge = float((np.abs(dist[valid]) < SDF_MAX).mean()) * 100 if valid.any() else 0.0
-    log(f"  horizon edges refined in {time.time() - t0:.1f}s ({edge:.1f} % of point/sun pairs near an edge)")
-    return dict(origin=origin, spacing=float(h), dims=dims, idx=gi, vals=sdf_nibbles(dist, valid),
+    nbr = np.full((len(gi), 3), -1, np.int64)
+    for a in range(3):
+        q = gi.copy(); q[:, a] += 1
+        ok = np.all(q < bdims * BR, axis=1)
+        kb = np.full(len(gi), -1, np.int64)
+        kb[ok] = bid32[q[ok, 0] // BR, q[ok, 1] // BR, q[ok, 2] // BR]
+        has = kb >= 0
+        nbr[has, a] = ptab[kb[has], q[has, 0] % BR, q[has, 1] % BR, q[has, 2] % BR]
+    if SDF_CONSISTENT:
+        dist = consistent_sdf(dist, cr, nbr, valid)
+    log(f"  horizon edges refined in {time.time() - t0:.1f}s ({edge:.1f} % of point/sun pairs near an edge, "
+        f"{float((thin[valid] > 0.2).mean()) * 100:.1f} % of the points in thin features)")
+    return dict(origin=origin, spacing=float(h), dims=dims, idx=gi, vals=sdf_nibbles(dist, valid, thin),
                 valid=valid, sdf=True)
 
 
