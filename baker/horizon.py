@@ -392,7 +392,7 @@ def sdf_nibbles(dist, valid, thin):
     return out
 
 
-def bake_horizon(sc, lands, lo, hi, h=32.0, match_sun=True, sdf=False, log=print):
+def bake_horizon(sc, lands, lo, hi, h=32.0, match_sun=True, sdf=False, log=print, keep_dist=False):
     """Horizon data for the block [lo, hi] (x, y, game units)."""
     v = sc["verts"]
     inside = (v[:, 0] >= lo[0]) & (v[:, 0] <= hi[0]) & (v[:, 1] >= lo[1]) & (v[:, 1] <= hi[1])
@@ -461,8 +461,11 @@ def bake_horizon(sc, lands, lo, hi, h=32.0, match_sun=True, sdf=False, log=print
         dist = consistent_sdf(dist, cr, nbr, valid)
     log(f"  horizon edges refined in {time.time() - t0:.1f}s ({edge:.1f} % of point/sun pairs near an edge, "
         f"{float((thin[valid] > 0.2).mean()) * 100:.1f} % of the points in thin features)")
-    return dict(origin=origin, spacing=float(h), dims=dims, idx=gi, vals=sdf_nibbles(dist, valid, thin),
-                valid=valid, sdf=True)
+    out = dict(origin=origin, spacing=float(h), dims=dims, idx=gi, vals=sdf_nibbles(dist, valid, thin),
+               valid=valid, sdf=True)
+    if keep_dist:
+        out["dist"] = dist   # unquantized, for tests
+    return out
 
 
 def pack(hres):
