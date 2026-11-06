@@ -669,7 +669,24 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
     {
         found = 0.0;
 #if IGI_HORIZON
-        vec3 q = (P + N * (0.5 * HOR_SPACING) - HOR_ORIGIN) / HOR_SPACING;
+        // The grid points behind the surface are dark (the surface itself
+        // shades them), so the field is read off the surface, half a cell
+        // out.  Straight out along N the shadow edge there lies further
+        // along the sun's direction than on the surface (by half a cell
+        // times the tangent of the sun's angle to N): the shadows came out
+        // short.  Visibility does not change along the sun's direction, so
+        // the read point is moved towards the sun instead, at most one cell
+        // (beyond it, under a low sun, it would pass the foot of the thing
+        // that casts the shadow); the rest of the half cell goes along N.
+        vec3 sdir = normalize(vec3(400.0 * orbit, -75.0, MATCH_SUN ? 400.0 - abs(400.0 * orbit) : 100.0));
+        float csd = dot(N, sdir);
+        vec3 Qr = P + N * (0.5 * HOR_SPACING);
+        if (csd > 0.0)
+        {
+            float ts = min(0.5 * HOR_SPACING / csd, HOR_SPACING);
+            Qr = P + sdir * ts + N * max(0.5 * HOR_SPACING - ts * csd, 0.0);
+        }
+        vec3 q = (Qr - HOR_ORIGIN) / HOR_SPACING;
         vec3 b0 = floor(q);
         vec3 f = q - b0;
         float ks = clamp(orbit * 0.5 + 0.5, 0.0, 1.0) * (HOR_NSTEP - 1.0);
