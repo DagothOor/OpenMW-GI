@@ -793,7 +793,7 @@ technique {
     description = "Baked physical interior lighting: @CELL@";
     author = "InteriorGI";
     version = "0.6";
-    passes = flick, cmask, ssgi, main, out;
+    passes = flick, cmask, zd2, zd3, zd4, zpk, ssgi, main, out;
     pass_normals = true;
     pass_lights = true;
     dynamic = true;

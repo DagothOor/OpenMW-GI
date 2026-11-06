@@ -1347,7 +1347,7 @@ technique {
     description = "Baked exterior lighting (sky visibility and bounces): @REGION@";
     author = "InteriorGI";
     version = "@VERSION@";
-    passes = cmask, ssgi, main, out;
+    passes = cmask, zd2, zd3, zd4, zpk, ssgi, main, out;
     pass_normals = true;
     pass_lights = true;
     dynamic = true;

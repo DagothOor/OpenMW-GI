@@ -55,6 +55,9 @@ I.Settings.registerGroup {
           description = 'ssaoDescription' },
         { key = 'ssgi', renderer = 'checkbox', default = true, name = 'ssgiName',
           description = 'ssgiDescription' },
+        { key = 'aoQuality', renderer = 'select', default = 'aoHigh', name = 'aoQualityName',
+          description = 'aoQualityDescription',
+          argument = { l10n = 'InteriorGI', items = { 'aoLow', 'aoMedium', 'aoHigh', 'aoUltra' } } },
         { key = 'smaa', renderer = 'checkbox', default = false, name = 'smaaName',
           description = 'smaaDescription' },
         { key = 'exposureLock', renderer = 'checkbox', default = false, name = 'exposureLockName',
@@ -85,6 +88,12 @@ local DEBUG = {
     dbgIntLamps = { 0, 1 }, dbgIntLamp0 = { 0, 2 }, dbgIntLamp0Bright = { 0, 3 }, dbgIntLamp0Depth = { 0, 6 },
     dbgIntDirect = { 0, 7 }, dbgIntUnbaked = { 0, 8 },
 }
+-- screen AO/GI quality: list item -> slices (pairs of directions), steps per direction
+local AO_QUALITY = { aoLow = { 1, 4 }, aoMedium = { 2, 4 }, aoHigh = { 2, 8 }, aoUltra = { 4, 8 } }
+local function aoQuality()
+    return AO_QUALITY[settings:get('aoQuality') or 'aoHigh'] or AO_QUALITY.aoHigh
+end
+
 -- split screen: list item -> uSplit of the cell shaders (7 = colour grade, igi_exposure)
 local SPLIT = { splitOff = 0, splitNear = 1, splitGI = 2, splitAO = 3, splitBake = 4, splitDirect = 5,
     splitEngine = 6, splitLut = 7 }
@@ -253,6 +262,8 @@ local function applySettings()
         pcall(current.setFloat, current, 'uDebug', debugValue(true))
         pcall(current.setFloat, current, 'uSSAO', onOff('ssao'))
         pcall(current.setFloat, current, 'uSSGI', onOff('ssgi'))
+        pcall(current.setFloat, current, 'uAoSlices', aoQuality()[1])
+        pcall(current.setFloat, current, 'uAoSteps', aoQuality()[2])
         pcall(current.setFloat, current, 'uReadout', settings:get('readout') and 1 or 0)
         pcall(current.setFloat, current, 'uSplit', splitValue())
     else
@@ -261,6 +272,8 @@ local function applySettings()
         pcall(current.setFloat, current, 'uDebug', debugValue(false))
         pcall(current.setFloat, current, 'uSSAO', onOff('ssao'))
         pcall(current.setFloat, current, 'uSSGI', onOff('ssgi'))
+        pcall(current.setFloat, current, 'uAoSlices', aoQuality()[1])
+        pcall(current.setFloat, current, 'uAoSteps', aoQuality()[2])
         pcall(current.setFloat, current, 'uReadout', settings:get('readout') and 1 or 0)
         pcall(current.setFloat, current, 'uSplit', splitValue())
     end
