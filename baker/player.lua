@@ -43,8 +43,8 @@ I.Settings.registerGroup {
     name = 'groupName',
     permanentStorage = true,
     settings = {
-        { key = 'contactLamps', renderer = 'number', default = 32, name = 'contactLampsName',
-          description = 'contactLampsDescription', argument = { min = 0, max = 256, integer = true } },
+        { key = 'contactLamps', renderer = 'number', default = 256, name = 'contactLampsName',
+          description = 'contactLampsDescription', argument = { min = 0, max = 512, integer = true } },
         { key = 'contactSun', renderer = 'number', default = 64, name = 'contactSunName',
           description = 'contactSunDescription', argument = { min = 0, max = 512, integer = true } },
         { key = 'shadowDistance', renderer = 'number', default = 2048, name = 'shadowDistanceName',
@@ -249,14 +249,14 @@ local function applySettings()
         pcall(current.setFloat, current, 'uContactThickness', 12)
         pcall(current.setFloat, current, 'uHorizonShadows', settings:get('horizon') or 1)
         pcall(current.setFloat, current, 'uShadowDistance', settings:get('shadowDistance') or 2048)
-        pcall(current.setFloat, current, 'uContactLamps', settings:get('contactLamps') or 32)
+        pcall(current.setFloat, current, 'uContactLamps', settings:get('contactLamps') or 256)
         pcall(current.setFloat, current, 'uDebug', debugValue(true))
         pcall(current.setFloat, current, 'uSSAO', onOff('ssao'))
         pcall(current.setFloat, current, 'uSSGI', onOff('ssgi'))
         pcall(current.setFloat, current, 'uReadout', settings:get('readout') and 1 or 0)
         pcall(current.setFloat, current, 'uSplit', splitValue())
     else
-        pcall(current.setFloat, current, 'uContactLength', settings:get('contactLamps') or 32)
+        pcall(current.setFloat, current, 'uContactLength', settings:get('contactLamps') or 256)
         pcall(current.setFloat, current, 'uContactThickness', 12)
         pcall(current.setFloat, current, 'uDebug', debugValue(false))
         pcall(current.setFloat, current, 'uSSAO', onOff('ssao'))

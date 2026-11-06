@@ -47,7 +47,7 @@ uniform_float uHorizonShadows {
 uniform_float uContactLamps {
     default = 32.0;
     min = 0.0;
-    max = 256.0;
+    max = 512.0;
     step = 4.0;
     static = false;
     description = "Screen space shadows of lamps: ray length (game units), 0 = off.";
@@ -201,7 +201,7 @@ fragment cmask(target=@CMRT@) {
         vec3 l = -normalize(omw.sunVec.xyz);
         float sunC = 1.0;
         if (dot(N, l) > 0.0 && uContactLength > 1.0)
-            sunC = contactShadow(P, N, l, uContactLength, rot, jit);
+            sunC = contactShadow(P, N, l, uContactLength, rot, jit, uContactThickness);
         float lt = 0.0, lc = 0.0;
         int count = omw_GetPointLightCount();
         for (int i = 0; i < count; ++i)
@@ -222,7 +222,7 @@ fragment cmask(target=@CMRT@) {
             float li = dot(dif, vec3(0.2126, 0.7152, 0.0722)) * d0 * d0 * pow(a0, 2.2) * c / max(d * d, 1.0)
                      * (1.0 - quickstep(d / r - 1.0));
             lt += li;
-            lc += li * contactShadow(P, N, lv / max(d, 1e-3), min(uContactLamps, d - 48.0), rot, jit);
+            lc += li * contactShadow(P, N, lv / max(d, 1e-3), min(uContactLamps, d - 48.0), rot, jit, IGI_LAMP_THICK);
         }
         // distance to the sun's occluder (for the penumbra width), found in
         // screen space; w = 1 if found
@@ -420,13 +420,19 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
     // thick things are).
     // Screen space contact shadow (v3, restored: see design doc 10).  March
     // from P towards the light through the depth buffer over the given length.
-    // 20 steps at FIXED positions, denser near P; a thin penumbra cone (0.018
+    // 24 steps at FIXED positions, denser near P (rays up to 512 units: the
+    // first step stays within ~5 units of P, the last ones ~27 apart at 384); a thin penumbra cone (0.018
     // rad) spreads them over the width of the light; every blocking step adds
     // to occ, weighted by smooth fades on the thickness and towards the end of
     // the ray, and visibility is exp(-0.65 occ): soft edge, full depth.
     // rnd only rotates the cone's spiral (it is tied to the surface, so it
     // does not swim); it never moves the steps (that was the speckle).
-    float contactShadow(vec3 P, vec3 N, vec3 l, float len, float rnd, float jit)
+    #define IGI_LAMP_THICK 48.0
+    // thick: assumed thickness of what casts the shadow (game units).  The
+    // depth buffer only knows front surfaces: a ray that passes behind a
+    // body deeper than this is not shadowed by it, so a person (~40 units
+    // deep) needs ~48, or only the outline of the shadow remains.
+    float contactShadow(vec3 P, vec3 N, vec3 l, float len, float rnd, float jit, float thick)
     {
         if (len <= 1.0)
             return 1.0;
@@ -437,11 +443,11 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
         mat4 vp = omw.projectionMatrix * omw.viewMatrix;
         float rot = rnd * 6.2831853;
         float occ = 0.0;
-        for (int k = 0; k < 20; ++k)
+        for (int k = 0; k < 24; ++k)
         {
-            float s = (float(k) + jit) / 20.0;   // jit 0.5 = fixed steps; the mask pass jitters and filters
-            float t = mix(s, s * s, 0.35) * len;
-            // 3D penumbra cone (0.018 rad ~ 1 deg): spreads the 20 samples over
+            float s = (float(k) + jit) / 24.0;   // jit 0.5 = fixed steps; the mask pass jitters and filters
+            float t = mix(s, s * s, 0.7) * len;
+            // 3D penumbra cone (0.018 rad ~ 1 deg): spreads the 24 samples over
             // the width of the light, so edges come out soft instead of binary.
             // The spiral is still rotated per pixel - that is quasi uniform and
             // does not change which depths are sampled; only the ORDER of the
@@ -460,15 +466,15 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
             float zs = -(omw.viewMatrix * vec4(Ps, 1.0)).z;
             float dz = zq - zs;
             float minDz = max(0.35, 0.001 * zq);
-            float maxDz = min(uContactThickness, 2.5 + 0.45 * t);
+            float maxDz = min(thick, 2.5 + 0.45 * t);
             if (dz <= minDz || dz >= maxDz)
                 continue;
             vec3 dS = Ps - startW;
             float along = dot(dS, l);
             float perp = length(dS - l * along);
-            if (along <= 0.2 || along >= len || perp >= uContactThickness)
+            if (along <= 0.2 || along >= len || perp >= thick)
                 continue;
-            float thickFade = smoothstep(maxDz, maxDz * 0.4, dz) * smoothstep(uContactThickness, uContactThickness * 0.4, perp);
+            float thickFade = smoothstep(maxDz, maxDz * 0.4, dz) * smoothstep(thick, thick * 0.4, perp);
             float endFade = 1.0 - smoothstep(0.75, 1.0, t / len);
             occ += thickFade * endFade;
         }
@@ -1176,9 +1182,9 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
             if (!leaf)
             {
                 if (wM > 1e-3 && cM > 0.0 && vM > 0.0)
-                    vM = min(vM, contactShadow(P, N, dM, uContactLength, rnd, 0.5));
+                    vM = min(vM, contactShadow(P, N, dM, uContactLength, rnd, 0.5, uContactThickness));
                 if (wS > 1e-3 && cS > 0.0 && vS > 0.0)
-                    vS = min(vS, contactShadow(P, N, dS, uContactLength, rnd, 0.5));
+                    vS = min(vS, contactShadow(P, N, dS, uContactLength, rnd, 0.5, uContactThickness));
             }
             else
             {
