@@ -195,6 +195,44 @@ def _z(s, enc, size=None):
 CARRIER_AMBIENT = 137
 
 
+def patch_ambient(path, encoding="win1252"):
+    """Sets the ambient of every CELL in an existing plugin (InteriorGI.esp)
+    to the grey carrier, in place (same sizes).  Returns {cell name (lower
+    case): (r, g, b)} of the cells whose ambient was not the carrier yet:
+    the designer's colour, copied there from the masters at bake time."""
+    enc = ENCODINGS.get(encoding, encoding)
+    with open(path, "rb") as f:
+        buf = bytearray(f.read())
+    found = {}
+    i = 0
+    n = len(buf)
+    c = CARRIER_AMBIENT
+    while i + 16 <= n:
+        tag = bytes(buf[i:i + 4])
+        size = struct.unpack_from("<I", buf, i + 4)[0]
+        if tag == b"CELL":
+            j = i + 16
+            end = j + size
+            name = None
+            ambi = None
+            while j + 8 <= end:
+                st = bytes(buf[j:j + 4])
+                ss = struct.unpack_from("<I", buf, j + 4)[0]
+                if st == b"NAME":
+                    name = _zstr(bytes(buf[j + 8:j + 8 + ss]), enc)
+                elif st == b"AMBI" and ss >= 16:
+                    ambi = j + 8
+                j += 8 + ss
+            if name is not None and ambi is not None and tuple(buf[ambi:ambi + 3]) != (c, c, c):
+                found[name.lower()] = tuple(buf[ambi:ambi + 3])
+                buf[ambi:ambi + 3] = bytes([c, c, c])
+        i += 16 + size
+    if found:
+        with open(path, "wb") as f:
+            f.write(bytes(buf))
+    return found
+
+
 def write_plugin(path, masters, cells, lights, author, description, encoding="win1252"):
     """masters: [(name, size)]; cells: cell dicts (header replaced, sunlight 0);
     lights: light dicts with 'raw' and new 'flag_bits'."""

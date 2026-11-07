@@ -422,7 +422,17 @@ class Handler(BaseHTTPRequestHandler):
             cfg = (q.get("cfg") or [s.get("cfg", "")])[0]
             out = (q.get("out") or [s.get("out", "")])[0]
             try:
+                # the map compares every shader with what a rebuild would make
+                # from the templates NOW on disk: reload them (the GUI keeps
+                # running while the baker is updated; with the templates read
+                # at its start every shader looked outdated after an update)
+                import importlib
                 import map_data
+                import rebuild_shaders
+                import writer
+                importlib.reload(writer)
+                importlib.reload(rebuild_shaders)
+                importlib.reload(map_data)
                 body = {"world": map_data.world(cfg), "baked": map_data.baked(out)}
             except Exception as e:  # noqa: BLE001
                 body = {"error": f"{type(e).__name__}: {e}"}

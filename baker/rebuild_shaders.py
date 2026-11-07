@@ -143,6 +143,10 @@ def main():
     sh_dir = os.path.join(args.out, "shaders")
     done, failed, same = 0, [], 0
     terrain = writer.terrain_info(args.out)   # terrain sun map (terrain_bake.py)
+    if not args.dry_run:
+        k = writer.update_ambient(args.out)
+        if k:
+            print(f"InteriorGI.esp: grey carrier ambient set for {k} cells (their own colours -> ambient.lua)")
     for p in sorted(glob.glob(os.path.join(sh_dir, "igi_*.omwfx"))):
         name = os.path.splitext(os.path.basename(p))[0]
         if name in ("igi_exposure", "igi_flicker", "igi_ext_sky") or name.endswith("_backup"):

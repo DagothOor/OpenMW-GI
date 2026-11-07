@@ -402,6 +402,36 @@ def write_ambient(out_dir, full, cells):
         f.write("\n".join(out) + "\n")
 
 
+def update_ambient(out_dir, encoding="win1252"):
+    """For a rebuild: an InteriorGI.esp written before the carrier ambient
+    still holds each cell's designer ambient; move those colours to
+    ambient.lua (merged with what is there) and set the carrier in the ESP."""
+    import tes3
+    esp = os.path.join(out_dir, "InteriorGI.esp")
+    if not os.path.exists(esp):
+        return 0
+    found = tes3.patch_ambient(esp, encoding)
+    if not found:
+        return 0
+    path = os.path.join(out_dir, "scripts", "interiorgi", "ambient.lua")
+    known = {}
+    if os.path.exists(path):
+        for m in re.finditer(r'\["(.*?)"\] = \{ ([\d.]+), ([\d.]+), ([\d.]+) \}', open(path, encoding="utf-8").read()):
+            known[m.group(1)] = tuple(float(m.group(k)) for k in (2, 3, 4))
+    for name, rgb in found.items():
+        known.setdefault(name, tuple(v / 255.0 for v in rgb))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    out = ["-- generated: cell name (lower case) -> designer's ambient colour, sRGB 0..1", "return {"]
+    for name in sorted(known):
+        k = name.replace("\\", "\\\\").replace('"', '\\"')
+        r, g, b = known[name]
+        out.append(f'    ["{k}"] = {{ {r:.4f}, {g:.4f}, {b:.4f} }},')
+    out.append("}")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out) + "\n")
+    return len(found)
+
+
 def write_lua(out_dir, mapping, records=None, cells=None):
     sdir = os.path.join(out_dir, "scripts", "interiorgi")
     os.makedirs(sdir, exist_ok=True)
