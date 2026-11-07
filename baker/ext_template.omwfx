@@ -1336,7 +1336,12 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
         vec2 terrRS = vec2(omw_Texture2D(igiTerrSun, terrUV.xy).r, omw_Texture2D(igiTerrSun, terrUV.zw).r);
 #endif
         vec4 cm = cmaskFiltered(uv);   // x: sun, y: lamps (screen space shadows), z: occluder distance, w: found
-        vec4 gi = giFiltered(uv);      // near field: rgb light, a occlusion
+        // near field: rgb light, a occlusion.  The ssgi pass writes nothing
+        // (0, 0, 0, 1) when it is off or where its radius is under 2 pixels
+        // (far away): then its 5x5 filter (50 reads) is skipped too.
+        float giRPx = max(2.0 * GRID_SPACING, 64.0) * omw.projectionMatrix[0][0] * 0.5 * omw.resolution.x
+                      / max(omw_GetLinearDepth(uv), 1.0);
+        vec4 gi = ((uSSAO > 0.5 || uSSGI > 0.5) && giRPx >= 1.5) ? giFiltered(uv) : vec4(0.0, 0.0, 0.0, 1.0);
         bool outside = !GLOBAL && (any(lessThan(P.xy, GRID_ORIGIN.xy)) || any(greaterThan(P.xy, GRID_ORIGIN.xy + (GRID_DIMS.xy - 1.0) * GRID_SPACING)));
 
         float fog = omw_EstimateFogCoverageFromUV(uv);
