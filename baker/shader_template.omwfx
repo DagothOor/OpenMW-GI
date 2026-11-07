@@ -429,6 +429,69 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         return lit / 8.0;
     }
 
+    // Soft shadow for lamps farther than 2 radii: the same penumbra
+    // estimate (6 blocker taps) and 8 filter taps of one bilinear comparison
+    // each (4 texels) instead of the 4-point PCF (16 texels): about 40
+    // texel reads instead of 140.  The penumbra of an occluder near the
+    // flame reaches far beyond 2 radii; the hard map there drew a sharp
+    // shadow next to the soft one inside (a semicircle at 2r on ceilings).
+    // Checked against a path-traced flame visibility (Moonmoth torches):
+    // mean error as the full version.
+    float bilTest(vec3 v, vec2 tile, float ch, float dt)
+    {
+        vec2 o = v.xy / (abs(v.x) + abs(v.y) + abs(v.z));
+        if (v.z < 0.0)
+            o = (1.0 - abs(o.yx)) * vec2(o.x >= 0.0 ? 1.0 : -1.0, o.y >= 0.0 ? 1.0 : -1.0);
+        vec2 q = (o * 0.5 + 0.5) * SH_RES - 0.5;
+        vec2 b = floor(q);
+        vec2 f = q - b;
+        float c00 = dt <= shadowTexel(tile, ch, clamp(b, vec2(0.0), vec2(SH_RES - 1.0))) ? 1.0 : 0.0;
+        float c10 = dt <= shadowTexel(tile, ch, clamp(b + vec2(1.0, 0.0), vec2(0.0), vec2(SH_RES - 1.0))) ? 1.0 : 0.0;
+        float c01 = dt <= shadowTexel(tile, ch, clamp(b + vec2(0.0, 1.0), vec2(0.0), vec2(SH_RES - 1.0))) ? 1.0 : 0.0;
+        float c11 = dt <= shadowTexel(tile, ch, clamp(b + vec2(1.0, 1.0), vec2(0.0), vec2(SH_RES - 1.0))) ? 1.0 : 0.0;
+        return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+    }
+
+    float lampVisibilityLite(float slot, float size, vec3 lp, vec3 P, vec3 N, float rnd)
+    {
+        vec4 sl = shadowLookup(lp, P, N);
+        vec3 v = sl.xyz;
+        float dt = sl.w;
+        float d = dt + 2.0;
+        float ti = floor(slot / 4.0 + 0.001);
+        float ch = slot - ti * 4.0;
+        vec2 tile = vec2(ti - floor(ti / SH_COLS) * SH_COLS, floor(ti / SH_COLS));
+        vec3 t1 = normalize(abs(v.z) < 0.9 ? cross(v, vec3(0.0, 0.0, 1.0)) : cross(v, vec3(1.0, 0.0, 0.0)));
+        vec3 t2 = cross(v, t1);
+        float rot = rnd * 6.2831853;
+        float search = clamp(size / max(0.25 * d, 1.0), TEXEL_ANGLE, 0.35);
+        float sumB = 0.0;
+        float nB = 0.0;
+        for (int k = 0; k < 6; ++k)
+        {
+            float r = sqrt((float(k) + 0.5) / 6.0) * search;
+            float a = float(k) * GOLDEN + rot;
+            float z = shadowDepth(normalize(v + (t1 * cos(a) + t2 * sin(a)) * r), tile, ch);
+            if (z < dt)
+            {
+                sumB += z;
+                nB += 1.0;
+            }
+        }
+        if (nB < 0.5)
+            return bilTest(v, tile, ch, dt);   // no occluder near the direction: plain test
+        float db = max(sumB / nB, 1.0);
+        float pen = clamp(size * (d - db) / (db * d), TEXEL_ANGLE, 0.35);
+        float lit = 0.0;
+        for (int k = 0; k < 8; ++k)
+        {
+            float r = sqrt((float(k) + 0.5) / 8.0) * pen;
+            float a = float(k) * GOLDEN + rot * 1.37;
+            lit += bilTest(normalize(v + (t1 * cos(a) + t2 * sin(a)) * r), tile, ch, dt);
+        }
+        return lit / 8.0;
+    }
+
     // cheaper version for lamps whose light here is weak: one bilinear
     // comparison (4 texels) instead of a nearest lookup (blocky edges)
     float lampVisibilityHard(float slot, vec3 lp, vec3 P, vec3 N)
@@ -788,6 +851,14 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             if (d < 2.0 * r)
             {
                 dl *= min(cm.y, lampVisibility(float(k), LAMP_COL[k].w, lp, P, N, rnd));   // one mask: min, not product; cm.y = filtered screen space shadow (mask pass)
+            }
+            else if (d < 6.0 * r)
+            {
+                // soft (lite) to 4 radii, then blended into the hard test by
+                // 6 radii (there the lamp gives 1/36 of its light at r)
+                float vL = lampVisibilityLite(float(k), LAMP_COL[k].w, lp, P, N, rnd);
+                float wH = smoothstep(4.0 * r, 6.0 * r, d);
+                dl *= wH > 0.0 ? mix(vL, lampVisibilityHard(float(k), lp, P, N), wH) : vL;
             }
             else
                 dl *= lampVisibilityHard(float(k), lp, P, N);
