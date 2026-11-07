@@ -104,13 +104,15 @@ def pack_volumes(res):
     dun[..., 0] = np.where(valid > 0, c0, np.where(filled, -c0, -60000.0))
     vols = [eind[..., 0, :], eind[..., 1, :], eind[..., 2, :], sh[..., 0, :], dun,
             leng[..., 0, :], leng[..., 1, :], leng[..., 2, :]]
-    if "share" in res:
-        vols.append(res["share"])   # which lamps the bounced light comes from (baker.pack_share)
+    # optional volumes of newer bakes: share = which lamps the bounced light
+    # comes from (baker.pack_share), ao = baked ambient occlusion (baker.probe_ao)
+    extra = [k for k in ("share", "ao") if k in res]
+    vols += [res[k] for k in extra]
     ind, out, info = pack_bricks(vols, valid, filled, res["vis"], state_vol=4)
-    # order: the 8 probe volumes, vis, then share (if baked)
-    if "share" in res:
-        out = out[:8] + [out[9], out[8]]
-    return ind, out, info
+    # pack_bricks returns the volumes in order, then vis
+    n = len(vols)
+    info["extra"] = {k: out[8 + j] for j, k in enumerate(extra)}
+    return ind, out[:8] + [out[n]], info
 
 
 def pack_bricks(vols, valid, filled, vis, state_vol):
@@ -264,11 +266,15 @@ def write_flicker_shader(out_dir):
 
 
 def set_share(text):
-    """#define IGI_SHARE 1 when the shader has the igiShare sampler (bakes
-    since the per-lamp share of the bounced light; older bakes: 0)"""
-    on = re.search(r"^sampler_3d igiShare \{", text, re.M) is not None
-    # every copy (the main pass and the mask pass)
-    return re.sub(r"^(\s*)#define IGI_SHARE \d+", r"\g<1>#define IGI_SHARE " + ("1" if on else "0"), text, flags=re.M)
+    """#define IGI_SHARE / IGI_AO 1 when the shader has the igiShare / igiAO
+    sampler (bakes since 07.11.2026: per-lamp share of the bounced light,
+    baked ambient occlusion; older bakes: 0)"""
+    for define, smp in (("IGI_SHARE", "igiShare"), ("IGI_AO", "igiAO")):
+        on = re.search(r"^sampler_3d " + smp + r" \{", text, re.M) is not None
+        # every copy (the main pass and the mask pass)
+        text = re.sub(r"^(\s*)#define " + define + r" \d+", r"\g<1>#define " + define + " " + ("1" if on else "0"),
+                      text, flags=re.M)
+    return text
 
 
 def write_cell(out_dir, cell_name, res, lights=(), light_int=None):
@@ -292,8 +298,10 @@ def write_cell(out_dir, cell_name, res, lights=(), light_int=None):
     for k, v in enumerate(vols[:8]):
         add_sampler(f"igiTex{k}", f"{name}_{k}.dds", v)
     add_sampler("igiVis", f"{name}_vis.dds", vols[8])
-    if len(vols) > 9:
-        add_sampler("igiShare", f"{name}_share.dds", vols[9])
+    if "share" in info["extra"]:
+        add_sampler("igiShare", f"{name}_share.dds", info["extra"]["share"])
+    if "ao" in info["extra"]:
+        add_sampler("igiAO", f"{name}_ao.dds", info["extra"]["ao"])
     smaps = res.get("shadow_maps", np.zeros((0, 1, 1), np.float32))
     simg, sres, scols = pack_shadow_maps(smaps)
     write_dds_2d_rgba16f(os.path.join(tex_dir, f"{name}_shadow.dds"), simg)
@@ -357,7 +365,7 @@ def is_current(shader_path):
             s = f.read()
     except OSError:
         return False
-    return f'version = "{MODEL_VERSION}";' in s and "sampler_3d igiShare {" in s
+    return f'version = "{MODEL_VERSION}";' in s and "sampler_3d igiShare {" in s and "sampler_3d igiAO {" in s
 
 
 def write_cells(out_dir, mapping):

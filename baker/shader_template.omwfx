@@ -48,7 +48,7 @@ uniform_float uAmbientFloor {
     max = 1.0;
     step = 0.05;
     static = false;
-    description = "Least light of a room, as a share of the cell's ambient light (linear), darkened by the screen ambient occlusion: a room whose lamps are all gone (or a corner they do not reach) gets this instead of black. 1 = as bright as the original game's ambient, 0 = physically dark. Where the lamps give more, it fades out.";
+    description = "Least light of a room, as a share of the cell's ambient light (linear), darkened by the baked ambient occlusion: a room whose lamps are all gone (or a corner they do not reach) gets this instead of black. 1 = as bright as the original game's ambient, 0 = physically dark. Where the lamps give more, it fades out.";
 }
 
 uniform_float uLampHue {
@@ -176,6 +176,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
     // 1 = the bake stores per probe which lamps its bounced light comes
     // from (igiShare); set by the writer from the samplers present
     #define IGI_SHARE 0
+    // 1 = baked ambient occlusion per probe (igiAO, baker.probe_ao)
+    #define IGI_AO 0
 
     const vec3 GRID_ORIGIN = @ORIGIN@;
     const float GRID_SPACING = @SPACING@;
@@ -547,15 +549,16 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         return mix(c / Y, h, w) * Y;
     }
 
-    void sampleProbes(vec3 P, vec3 N, out vec3 eInd, out float S, out vec3 lExt)
+    void sampleProbes(vec3 P, vec3 N, out vec3 eInd, out float S, out vec3 lExt, out float ao)
     {
+        float accAO[2];
         vec3 q = (P + N * 0.3 * GRID_SPACING - GRID_ORIGIN) / GRID_SPACING;
         vec3 i0 = floor(q);
         vec3 f = q - i0;
         vec3 accE[2]; vec3 accL[2]; float accSh[2]; float accUn[2]; float wsum[2];
         for (int s = 0; s < 2; ++s)
         {
-            accE[s] = vec3(0.0); accL[s] = vec3(0.0); accSh[s] = 0.0; accUn[s] = 0.0; wsum[s] = 0.0;
+            accE[s] = vec3(0.0); accL[s] = vec3(0.0); accSh[s] = 0.0; accUn[s] = 0.0; wsum[s] = 0.0; accAO[s] = 0.0;
         }
         for (int c = 0; c < 8; ++c)
         {
@@ -584,6 +587,11 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                    * shareKept(t);
             vec3 le = vec3(l1(fetch(5, t), N), l1(fetch(6, t), N), l1(fetch(7, t), N));
             accE[s] += w * e;
+#if IGI_AO
+            accAO[s] += w * clamp(l1(omw_Texture3D(igiAO, t), N), 0.0, 1.0);
+#else
+            accAO[s] += w;
+#endif
             accL[s] += w * le;
             accSh[s] += w * max(l1(fetch(3, t), N), 0.0);
             accUn[s] += w * max(l1(un - vec4(1e-6, 0.0, 0.0, 0.0), N), 0.0);
@@ -595,12 +603,14 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             eInd = accE[u] / wsum[u];
             lExt = accL[u] / wsum[u];
             S = accUn[u] > 1e-8 ? clamp(accSh[u] / accUn[u], 0.0, 1.0) : 1.0;
+            ao = accAO[u] / wsum[u];
         }
         else
         {
             eInd = vec3(0.0);
             lExt = vec3(0.0);
             S = 1.0;
+            ao = 1.0;
         }
     }
 
@@ -677,7 +687,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
 
         vec3 eInd, lExt;
         float S;
-        sampleProbes(P, N, eInd, S, lExt);
+        float aoBake;
+        sampleProbes(P, N, eInd, S, lExt, aoBake);
         // Lamp colours away from the lamps (uLampHue): the light of the baked
         // lamps together (their summed colour) is the colour of the bounced
         // light; the bounce is moved from it towards the ambient's hue channel
@@ -836,9 +847,15 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         }
         vec3 E = eDir + eBake + eNear;
         // floor (uAmbientFloor): a share of the cell's ambient with the
-        // screen AO, fading out as the baked light grows past it
+        // baked ambient occlusion (bakes before it: the screen AO), fading
+        // out as the baked light grows past it
         {
-            vec3 eF = uAmbientFloor * pow(max(omw.ambientColor.rgb, vec3(0.0)), vec3(2.2)) * gi.a;
+#if IGI_AO
+            float aoF = aoBake;
+#else
+            float aoF = gi.a;
+#endif
+            vec3 eF = uAmbientFloor * pow(max(omw.ambientColor.rgb, vec3(0.0)), vec3(2.2)) * aoF;
             float yF = dot(eF, vec3(0.2126, 0.7152, 0.0722));
             float yE0 = dot(E, vec3(0.2126, 0.7152, 0.0722));
             if (yF > 0.0)

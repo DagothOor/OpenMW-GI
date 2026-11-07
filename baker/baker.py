@@ -421,6 +421,31 @@ def vis_moments(ids, nrays, hit_t, spacing):
     return out
 
 
+AO_RADIUS = 96.0   # ambient occlusion: surfaces closer than this occlude (game units)
+
+
+@njit(parallel=True, cache=True)
+def probe_ao(ids, nrays, hit_t, radius):
+    """Baked ambient occlusion per probe as L1 of the cosine-weighted
+    openness: v = min(t / radius, 1) per ray (1 = nothing within radius),
+    AO(n) = mean(v) + 2 mean(v w) . n (1 in open space, ~1 on an open floor,
+    lower in corners and gaps)."""
+    P = hit_t.shape[0]
+    out = np.zeros((P, 4), np.float32)
+    for p in prange(P):
+        s0 = 0.0; sx = 0.0; sy = 0.0; sz = 0.0
+        for i in range(nrays):
+            dx, dy, dz = probe_dir(ids[p], i, nrays)
+            t = hit_t[p, i]
+            v = 1.0 if not np.isfinite(t) else min(t / radius, 1.0)
+            s0 += v; sx += v * dx; sy += v * dy; sz += v * dz
+        out[p, 0] = s0 / nrays
+        out[p, 1] = 2.0 * sx / nrays
+        out[p, 2] = 2.0 * sy / nrays
+        out[p, 3] = 2.0 * sz / nrays
+    return out
+
+
 @njit(cache=True)
 def vis_weight(vis, cx, cy, cz, dx, dy, dz, spacing):
     """Visibility of a point at offset (dx,dy,dz) from the probe: soft depth
@@ -754,5 +779,6 @@ def bake(sc, spacing=64.0, nrays=192, bounces=4, cutoff=2e-4, margin=0.25, albed
         filled = f
     return dict(origin=origin, spacing=float(spacing), dims=dims, eind=eout, ebounce=coef, filled=filled,
                 share=scatter(pack_share(share), (4,)),
+                ao=dilate(scatter(probe_ao(ids, nrays, ht, AO_RADIUS), (4,)), valid),
                 shadow_maps=smaps, shadow_lights=lidx,
                 shadow=shadow, leng=leng, valid=valid, vis=vis)
