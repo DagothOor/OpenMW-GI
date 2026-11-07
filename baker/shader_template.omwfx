@@ -672,6 +672,10 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         vec3 lEng = pow(max(omw.ambientColor.rgb, vec3(0.0)), vec3(2.2)) + lExt;
         vec3 dPhys = vec3(0.0);   // lights not known at bake time
         vec3 dMap = vec3(0.0);    // baked lamps, shadow maps per pixel
+        // the same lights without the cosine of the (normal mapped) surface:
+        // only for the colour of the correction, see `factor` below
+        vec3 lEngC = pow(max(omw.ambientColor.rgb, vec3(0.0)), vec3(2.2)) + lExt;
+        vec3 dirC = vec3(0.0);
         float mDbg = -1.0;        // RT texel of lamp 0 (debug)
         vec4 frDbg = vec4(0.0);   // RT texel of dynamic light 0 (debug)
                 // noise tied to the surface, not to the screen (a screen pattern swims
@@ -697,7 +701,12 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             vec3 difLin = pow(max(dif, vec3(0.0)), vec3(2.2));
             float inv = cs / max(d * d, 1.0);
             if (d < 2.0 * r)
-                lEng += difLin * (I * inv * (1.0 - quickstep(d / r - 1.0)));
+            {
+                float fall = I * (1.0 - quickstep(d / r - 1.0)) / max(d * d, 1.0);
+                lEng += difLin * (fall * cs);
+                if (cs > 0.0)
+                    lEngC += difLin * (0.5 * fall);
+            }
             vec4 fr = omw_Texture2D(@RT@, vec2((float(i) + 0.5) / 128.0, 0.25));
             if (i == 0)
                 frDbg = fr;
@@ -705,10 +714,12 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                 continue;   // a baked lamp: its light comes from the list below
             // a light that was not there at bake time (carried torch, spell):
             // physical light with screen space shadow only
-            vec3 dl = towardsHue(difLin, hueAmb, hueK * (1.0 - exp(-d / max(uLampHueRadius * r, 1.0)))) * (I * fr.r * inv);
+            vec3 dl = towardsHue(difLin, hueAmb, hueK * (1.0 - exp(-d / max(uLampHueRadius * r, 1.0)))) * (I * fr.r / max(d * d, 1.0));
             if (cs > 0.0 && d < 2.0 * r)
                 dl *= cm.x;   // screen space shadows of these lights, filtered (mask pass)
-            dPhys += dl;
+            dPhys += dl * cs;
+            if (cs > 0.0)
+                dirC += dl * 0.5;
         }
         for (int k = 0; k < NLAMP; ++k)
         {
@@ -724,14 +735,15 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             if (k == 0)
                 mDbg = m;
             vec3 dl = towardsHue(LAMP_COL[k].rgb, hueAmb, hueK * (1.0 - exp(-d / max(uLampHueRadius * r, 1.0))))
-                    * (m * cs / max(d * d, 1.0));
+                    * (m / max(d * d, 1.0));
             if (d < 2.0 * r)
             {
                 dl *= min(cm.y, lampVisibility(float(k), LAMP_COL[k].w, lp, P, N, rnd));   // one mask: min, not product; cm.y = filtered screen space shadow (mask pass)
             }
             else
                 dl *= lampVisibilityHard(float(k), lp, P, N);
-            dMap += dl;
+            dMap += dl * cs;
+            dirC += dl * 0.5;
         }
         lEng = max(lEng, vec3(1e-4));
 
@@ -768,7 +780,25 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         vec3 E = eDir + eBake + eNear;
         // At most 4 EV of brightening: the frame is 8 bit, a dark pixel
         // brightened more turns into steps and noise.
-        vec3 factor = pow(clamp(E / lEng, 0.0, 16.0), vec3(1.0 / 2.2));
+        // Brightness and colour are corrected separately.  Brightness: the
+        // ratio of luminances (with the normal mapped cosines: the shading
+        // detail).  Colour: the ratio of the two light colours, taken from
+        // the same lights WITHOUT the cosine and limited to +-1 EV per
+        // channel.  A ratio per channel with the cosines (as before) changes
+        // with the normal map wherever the engine's and the baked lights come
+        // from different sides or differ in colour (uLampHue), and in a
+        // channel the engine barely lights (red under a blue lantern) it
+        // multiplied the texture's grain by up to 16: rainbow speckle.  A
+        // channel the frame does not have cannot be made from nothing anyway.
+        vec3 EC = dirC * exp2(uExposure) + eBake + eNear;
+        float yE = dot(E, vec3(0.2126, 0.7152, 0.0722));
+        float yL = dot(lEng, vec3(0.2126, 0.7152, 0.0722));
+        float yEC = max(dot(EC, vec3(0.2126, 0.7152, 0.0722)), 1e-9);
+        float yLC = max(dot(lEngC, vec3(0.2126, 0.7152, 0.0722)), 1e-9);
+        vec3 hueGain = clamp((EC / yEC) / max(lEngC / yLC, vec3(1e-4)), 0.5, 2.0);
+        hueGain /= max(dot(hueGain * (lEngC / yLC), vec3(0.2126, 0.7152, 0.0722)), 1e-4);  // keeps the luminance ratio
+        vec3 gain = (yE / yL) * hueGain;
+        vec3 factor = pow(clamp(gain, 0.0, 16.0), vec3(1.0 / 2.2));
         factor = mix(vec3(1.0), factor, uStrength);
         if (splitLeft && uSplit > 5.5)
             factor = vec3(1.0);                          // 6: engine lighting only
@@ -837,8 +867,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                 dbgC = vec3(clamp(mDbg, 0.0, 1.0));
             }
             else if (uDebug < 4.5)
-            {   // 4: the final factor E/lEng, grey = unchanged, white = +2 EV, black = -2 EV
-                dbgC = clamp(0.5 + 0.25 * log2(max(E / lEng, vec3(1e-4))), 0.0, 1.0);
+            {   // 4: the final gain (brightness ratio x limited colour ratio), grey = unchanged, white = +2 EV, black = -2 EV
+                dbgC = clamp(0.5 + 0.25 * log2(max(gain, vec3(1e-4))), 0.0, 1.0);
             }
             else if (uDebug < 5.5)
             {   // 5: baked bounce eInd
