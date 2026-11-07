@@ -210,6 +210,7 @@ class MeshCache:
             for ed in _extra_datas(root):
                 if isinstance(ed, nif.NiStringExtraData) and ed.string_data.upper() == "MRK":
                     has_marker_flag = True
+        _discard_root_transform(stream)
         for root in stream.roots:
             if not isinstance(root, nif.NiAVObject):
                 continue
@@ -442,6 +443,22 @@ def _source_radius(shapes, emitters):
     v = np.concatenate(pts)
     c = 0.5 * (v.min(0) + v.max(0))
     return float(np.linalg.norm(v - c, axis=1).max())
+
+
+def _discard_root_transform(stream):
+    """OpenMW ignores the transform of the first record of a Morrowind NIF
+    when it is a NiNode not named Bip01 (components/nif/node.cpp,
+    NiNode::read: "Discard transformations for the root node").  Some
+    vanilla meshes have a rotated root (In_impsmall_spiral_01: 90 degrees);
+    keeping it puts their geometry where the game does not draw it."""
+    objs = list(stream.objects())
+    if not objs:
+        return
+    first = objs[0]
+    if isinstance(first, nif.NiNode) and (first.name or "").lower() != "bip01":
+        first.translation = np.zeros(3, np.float32)
+        first.rotation = np.eye(3, dtype=np.float32)
+        first.scale = 1.0
 
 
 def _under_collision(target, stream):
