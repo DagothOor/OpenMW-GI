@@ -205,12 +205,12 @@ uniform_float uHeadroomEV {
 }
 
 uniform_float uWhiteBalanceInterior {
-    default = 0.7;
+    default = 0.0;
     min = 0.0;
     max = 1.0;
     step = 0.02;
     static = true;
-    description = "Interiors: how far the eye adapts to the colour of warm light (chromatic adaptation, CAT02): 0 = none (camera with daylight white balance), 1 = full. The eye does not adapt fully to warm, dim light (candle light still looks warm); 0.7 = most of the way. Flames themselves (above the white point) and cool light are not corrected.";
+    description = "Interiors: how far the eye adapts to the colour of warm light (chromatic adaptation, CAT02): 0 = none (camera with daylight white balance), 1 = full. The eye does not adapt fully to warm, dim light (candle light still looks warm); 0.7 = most of the way. Flames themselves (above the white point) and cool light are not corrected. Default 0: baked interiors turn lamp light into the cell's ambient colour themselves (uLampHue in the cell shader); this would pull that colour further towards white.";
 }
 
 uniform_float uWhiteBalance {

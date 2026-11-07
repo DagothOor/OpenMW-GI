@@ -36,6 +36,24 @@ uniform_float uDebug {
     description = "Diagnostic view, set from the game (Options, Scripts, InteriorGI, list with names). 0 normal, 1 baked lamp light with shadows, 2 visibility of lamp 0, 3 brightness of lamp 0, 4 factor on the engine light (+-2 EV), 5 baked bounce, 6 shadow map depth of lamp 0, 7 baked direct share, 8 lights not known at bake time, 9 engine light only, 10 indirect light only, 11 near field occlusion, 12 near field light, 13 shares of the light (red direct, green baked indirect, blue screen GI).";
 }
 
+uniform_float uLampHue {
+    default = 1.0;
+    min = 0.0;
+    max = 1.0;
+    step = 0.05;
+    static = false;
+    description = "Colour of lamp light away from the lamp: 0 = the lamp's own colour everywhere (physical: a room lit only by red lamps is red), 1 = it turns into the colour of the cell's ambient light (the designer's intent: coloured light near the lamp, the ambient's colour farther away and in the bounced light). Brightness is not changed.";
+}
+
+uniform_float uLampHueRadius {
+    default = 0.5;
+    min = 0.05;
+    max = 4.0;
+    step = 0.05;
+    static = false;
+    description = "Distance over which lamp light takes the ambient's colour, as a share of the lamp's radius: at this distance 63% of the way, at three times it 95%.";
+}
+
 uniform_float uStrength {
     default = 1.0;
     min = 0.0;
@@ -467,6 +485,25 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
     // Valid probes first; probes only filled by dilation (inside walls) are a
     // fallback where no valid probe is around, so that the engine light is
     // always cancelled.
+    // Colour of the cell's ambient light, luminance 1 (white if it has none):
+    // the colour lamp light turns into away from the lamp (uLampHue).
+    vec3 ambientHue()
+    {
+        vec3 a = pow(max(omw.ambientColor.rgb, vec3(0.0)), vec3(2.2));
+        float Y = dot(a, vec3(0.2126, 0.7152, 0.0722));
+        return Y > 1e-5 ? a / Y : vec3(1.0);
+    }
+
+    // light colour c with its chromaticity moved by w towards the hue h
+    // (luminance 1), its luminance kept
+    vec3 towardsHue(vec3 c, vec3 h, float w)
+    {
+        float Y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        if (Y <= 0.0 || w <= 0.0)
+            return c;
+        return mix(c / Y, h, w) * Y;
+    }
+
     void sampleProbes(vec3 P, vec3 N, out vec3 eInd, out float S, out vec3 lExt)
     {
         vec3 q = (P + N * 0.3 * GRID_SPACING - GRID_ORIGIN) / GRID_SPACING;
@@ -597,6 +634,33 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         vec3 eInd, lExt;
         float S;
         sampleProbes(P, N, eInd, S, lExt);
+        // Lamp colours away from the lamps (uLampHue): the light of the baked
+        // lamps together (their summed colour) is the colour of the bounced
+        // light; the bounce is moved from it towards the ambient's hue channel
+        // by channel (as the eye's white balance does), so the colours the
+        // walls lend each other stay.  Direct light: per lamp, by distance.
+        vec3 hueAmb = ambientHue();
+        float hueK = clamp(uLampHue, 0.0, 1.0);
+        if (hueK > 0.0)
+        {
+            vec3 room = vec3(0.0);
+            for (int k = 0; k < NLAMP; ++k)
+                room += LAMP_COL[k].rgb;
+            float Yr = dot(room, vec3(0.2126, 0.7152, 0.0722));
+            float Yi = dot(eInd, vec3(0.2126, 0.7152, 0.0722));
+            if (Yr > 0.0 && Yi > 0.0)
+            {
+                // von Kries in the CAT02 cone space (as the exposure pass):
+                // the cones overlap, so even a deep red light gives every
+                // cone a usable signal and no channel is divided by ~0
+                const mat3 RGB2LMS = mat3(0.390405, 0.070842, 0.023108, 0.549941, 0.963172, 0.128021, 0.008926, 0.001358, 0.936245);
+                const mat3 LMS2RGB = mat3(2.858468, -0.210182, -0.041812, -1.628788, 1.158201, -0.118169, -0.024891, 0.000324, 1.068666);
+                vec3 g = mix(vec3(1.0), (RGB2LMS * hueAmb) / max(RGB2LMS * (room / Yr), vec3(1e-4)), hueK);
+                vec3 e2 = max(LMS2RGB * (g * (RGB2LMS * eInd)), vec3(0.0));
+                float Y2 = dot(e2, vec3(0.2126, 0.7152, 0.0722));
+                eInd = Y2 > 0.0 ? e2 * (Yi / Y2) : eInd;
+            }
+        }
 
         // engine lighting (InteriorGI core shaders, linear) and physical direct light
         vec3 lEng = pow(max(omw.ambientColor.rgb, vec3(0.0)), vec3(2.2)) + lExt;
@@ -635,7 +699,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                 continue;   // a baked lamp: its light comes from the list below
             // a light that was not there at bake time (carried torch, spell):
             // physical light with screen space shadow only
-            vec3 dl = difLin * (I * fr.r * inv);
+            vec3 dl = towardsHue(difLin, hueAmb, hueK * (1.0 - exp(-d / max(uLampHueRadius * r, 1.0)))) * (I * fr.r * inv);
             if (cs > 0.0 && d < 2.0 * r)
                 dl *= cm.x;   // screen space shadows of these lights, filtered (mask pass)
             dPhys += dl;
@@ -653,7 +717,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             float m = omw_Texture2D(@RT@, vec2((float(k) + 0.5) / 128.0, 0.75)).r;
             if (k == 0)
                 mDbg = m;
-            vec3 dl = LAMP_COL[k].rgb * (m * cs / max(d * d, 1.0));
+            vec3 dl = towardsHue(LAMP_COL[k].rgb, hueAmb, hueK * (1.0 - exp(-d / max(uLampHueRadius * r, 1.0))))
+                    * (m * cs / max(d * d, 1.0));
             if (d < 2.0 * r)
             {
                 dl *= min(cm.y, lampVisibility(float(k), LAMP_COL[k].w, lp, P, N, rnd));   // one mask: min, not product; cm.y = filtered screen space shadow (mask pass)
