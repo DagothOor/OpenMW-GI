@@ -693,7 +693,8 @@ def set_terrain(text, info):
     geometry, terrain_info) or off (None): sampler first in the file or none,
     #define IGI_TERRAIN 1 or 0, the geometry constants."""
     import re
-    text = re.sub(r"^sampler_2d igiTerr\w+ \{.*?^\}\n", "", text, flags=re.S | re.M)
+    # the block and the empty line a rebuild puts after every sampler
+    text = re.sub(r"^sampler_2d igiTerr\w+ \{.*?^\}\n\n?", "", text, flags=re.S | re.M)
     text = text.replace("#define IGI_TERRAIN 1", "#define IGI_TERRAIN 0")
     if info is None:
         geom, size = "0.0, 0.0, 128.0, 8.0", "2.0"
