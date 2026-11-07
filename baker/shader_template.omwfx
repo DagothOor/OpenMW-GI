@@ -918,11 +918,15 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         }
         vec3 E = eDir + eBake + eNear;
         // floor (uAmbientFloor): a share of the cell's ambient with the
-        // baked ambient occlusion (bakes before it: the screen AO), fading
+        // baked and the screen ambient occlusion (bakes before the baked
+        // one: the screen AO only), fading
         // out as the baked light grows past it
         {
 #if IGI_AO
-            float aoF = aoBake;
+            // baked AO (static geometry) and the screen AO (also NPCs,
+            // moved and carried things): the smaller, so a corner both see
+            // is not darkened twice
+            float aoF = min(aoBake, gi.a);
 #else
             float aoF = gi.a;
 #endif
