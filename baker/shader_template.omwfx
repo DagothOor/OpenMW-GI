@@ -722,6 +722,29 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                 dl *= cm.x;   // screen space shadows of these lights, filtered (mask pass)
             dPhys += dl;
         }
+        // Soft shadows (flame size, PCSS) for the 4 lamps that light this
+        // point most, a hard test for the rest.  It was soft only nearer than
+        // 2 x the lamp's radius: the radius is the engine's light range, the
+        // baked light has no such end, so beyond it a big flame cast razor
+        // sharp shadows and its edge drew a circle on the floor (Moonmoth).
+        vec4 top = vec4(0.0);   // the 4 largest contributions, largest first
+        for (int k = 0; k < NLAMP; ++k)
+        {
+            vec3 lv = LAMP_POS[k].xyz - P;
+            float d = length(lv);
+            float cs = dot(N, lv / max(d, 1e-3));
+            if (cs <= 0.0)
+                continue;
+            float m = omw_Texture2D(@RT@, vec2((float(k) + 0.5) / 128.0, 0.75)).r;
+            float w = dot(LAMP_COL[k].rgb, vec3(0.2126, 0.7152, 0.0722)) * m * cs / max(d * d, 1.0);
+            if (w > top.w)
+            {
+                if (w > top.x) top = vec4(w, top.xyz);
+                else if (w > top.y) top = vec4(top.x, w, top.yz);
+                else if (w > top.z) top = vec4(top.xy, w, top.z);
+                else top.w = w;
+            }
+        }
         for (int k = 0; k < NLAMP; ++k)
         {
             vec3 lp = LAMP_POS[k].xyz;
@@ -737,7 +760,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                 mDbg = m;
             vec3 dl = towardsHue(LAMP_COL[k].rgb, hueAmb, hueK * (1.0 - exp(-d / max(uLampHueRadius * r, 1.0))))
                     * (m * cs / max(d * d, 1.0));
-            if (d < 2.0 * r)
+            float wk = dot(LAMP_COL[k].rgb, vec3(0.2126, 0.7152, 0.0722)) * m * cs / max(d * d, 1.0);
+            if (wk >= top.w && wk > 0.0)
             {
                 dl *= min(cm.y, lampVisibility(float(k), LAMP_COL[k].w, lp, P, N, rndL));   // one mask: min, not product; cm.y = filtered screen space shadow (mask pass)
             }
