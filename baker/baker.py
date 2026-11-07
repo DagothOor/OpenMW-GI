@@ -21,7 +21,7 @@ import math
 import numpy as np
 from numba import njit, prange
 
-from tracer import intersect, intersect_front, rand01, tex_fetch
+from tracer import intersect, rand01, tex_fetch
 
 # InteriorGI.esp switches the engine flicker off (constant full brightness);
 # the post shader adds a mild flicker with time average 1.
@@ -208,7 +208,7 @@ def direct_light(px, py, pz, nx, ny, nz, lpos, linten, lum, cutoff, shadows,
         if cs <= 0.0:
             continue
         if shadows:
-            t, tri, bu, bv = intersect_front(px + nx * 0.5, py + ny * 0.5, pz + nz * 0.5, lx, ly, lz, d - 1.0, True,
+            t, tri, bu, bv = intersect(px + nx * 0.5, py + ny * 0.5, pz + nz * 0.5, lx, ly, lz, d - 1.0, True,
                                        verts, tris, uv, col, tmat, mat_tex, mat_flags, mat_thr, atlas,
                                        bmin, bmax, ba, bb, order, seed * 31 + l, town, l)
             if tri >= 0:
@@ -246,7 +246,7 @@ def trace_probes(probes, ids, nrays, lpos, linten, lum, cutoff, pp, ecol, ek, er
         nback = 0
         for i in range(nrays):
             dx, dy, dz = probe_dir(g, i, nrays)
-            t, tri, bu, bv = intersect_front(ox, oy, oz, dx, dy, dz, 1e7, False,
+            t, tri, bu, bv = intersect(ox, oy, oz, dx, dy, dz, 1e7, False,
                                        verts, tris, uv, col, tmat, mat_tex, mat_flags, mat_thr, atlas,
                                        bmin, bmax, ba, bb, order, g * 7919 + i, town, -1)
             if tri < 0:
@@ -292,7 +292,7 @@ def trace_probes(probes, ids, nrays, lpos, linten, lum, cutoff, pp, ecol, ek, er
                         leng[p, c, 1] += 0.5 * e * lx; leng[p, c, 2] += 0.5 * e * ly; leng[p, c, 3] += 0.5 * e * lz
             if lum[l] < cutoff * d2:
                 continue
-            t, tri, bu, bv = intersect_front(ox, oy, oz, lx, ly, lz, d - 1.0, True,
+            t, tri, bu, bv = intersect(ox, oy, oz, lx, ly, lz, d - 1.0, True,
                                        verts, tris, uv, col, tmat, mat_tex, mat_flags, mat_thr, atlas,
                                        bmin, bmax, ba, bb, order, g * 104729 + l, town, l)
             vis = tri < 0
@@ -408,12 +408,9 @@ def vis_weight(vis, cx, cy, cz, dx, dy, dz, spacing):
 
 @njit(parallel=True, cache=True)
 def classify(probes, nrays, verts, tris, uv, col, tmat, town, mat_tex, mat_flags, mat_thr, atlas,
-             bmin, bmax, ba, bb, order, near=1e30):
+             bmin, bmax, ba, bb, order):
     """Cheap pre-pass: fraction of rays that see back faces / nothing.
-    A probe inside a wall or outside the shell sees mostly back faces.
-    Only back faces nearer than 'near' count: a probe in a room behind a
-    one-sided shell (seen through in the game, Moonmoth fort's stair
-    towers) sees that shell's back from afar and is not inside anything."""
+    A probe inside a wall or outside the shell sees mostly back faces."""
     P = probes.shape[0]
     back = np.zeros(P, np.float32)
     miss = np.zeros(P, np.float32)
@@ -434,7 +431,7 @@ def classify(probes, nrays, verts, tris, uv, col, tmat, town, mat_tex, mat_flags
             nx = e1y * e2z - e1z * e2y
             ny = e1z * e2x - e1x * e2z
             nz = e1x * e2y - e1y * e2x
-            if nx * dx + ny * dy + nz * dz > 0.0 and (mat_flags[tmat[tri]] & 7) == 0 and t < near:
+            if nx * dx + ny * dy + nz * dz > 0.0 and (mat_flags[tmat[tri]] & 7) == 0:
                 nb += 1
         back[p] = nb / nrays
         miss[p] = nm / nrays
@@ -596,7 +593,7 @@ def shadow_maps(lpos, lidx, R, verts, tris, uv, col, tmat, mat_tex, mat_flags, m
         ox, oy, oz = lpos[li, 0], lpos[li, 1], lpos[li, 2]
         for tu in range(R):
             dx, dy, dz = oct_dir_res(tu, tv, R)
-            t, tri, bu, bv = intersect_front(ox, oy, oz, dx, dy, dz, SH_MAX, False,
+            t, tri, bu, bv = intersect(ox, oy, oz, dx, dy, dz, SH_MAX, False,
                                        verts, tris, uv, col, tmat, mat_tex, mat_flags, mat_thr, atlas,
                                        bmin, bmax, ba, bb, order, job * 131 + tu, town, li)
             if tri >= 0:
@@ -625,7 +622,7 @@ def bake(sc, spacing=64.0, nrays=192, bounces=4, cutoff=2e-4, margin=0.25, albed
     # 1) classify every grid point with a few rays
     backfrac, missfrac = classify(probes, 32, sc["verts"], sc["tris"], sc["uv"], sc["col"], sc["tmat"], sc["town"],
                                   sc["mat_tex"], sc["mat_flags"], sc["mat_thr"], sc["atlas"],
-                                  sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"], spacing)
+                                  sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"])
     # inside a wall: sees back faces.  Rays that escape through gaps in the
     # (often unclosed) interior shell are fine; only probes that see almost
     # nothing at all (far outside the building) are dropped.
