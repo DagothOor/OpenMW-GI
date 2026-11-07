@@ -82,6 +82,7 @@ def rebuild_interior(s):
               "SH_RES", "SH_COLS", "SH_ATLAS", "NFLICK", "FLICK", "LSIZE"):
         t = t.replace("@" + k + "@", v[k])
     t = t.replace("@RT@", v["RT"])
+    t = writer.set_share(t)
     return t, []
 
 

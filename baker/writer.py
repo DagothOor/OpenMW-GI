@@ -104,7 +104,13 @@ def pack_volumes(res):
     dun[..., 0] = np.where(valid > 0, c0, np.where(filled, -c0, -60000.0))
     vols = [eind[..., 0, :], eind[..., 1, :], eind[..., 2, :], sh[..., 0, :], dun,
             leng[..., 0, :], leng[..., 1, :], leng[..., 2, :]]
-    return pack_bricks(vols, valid, filled, res["vis"], state_vol=4)
+    if "share" in res:
+        vols.append(res["share"])   # which lamps the bounced light comes from (baker.pack_share)
+    ind, out, info = pack_bricks(vols, valid, filled, res["vis"], state_vol=4)
+    # order: the 8 probe volumes, vis, then share (if baked)
+    if "share" in res:
+        out = out[:8] + [out[9], out[8]]
+    return ind, out, info
 
 
 def pack_bricks(vols, valid, filled, vis, state_vol):
@@ -257,6 +263,14 @@ def write_flicker_shader(out_dir):
         f.write(text)
 
 
+def set_share(text):
+    """#define IGI_SHARE 1 when the shader has the igiShare sampler (bakes
+    since the per-lamp share of the bounced light; older bakes: 0)"""
+    on = re.search(r"^sampler_3d igiShare \{", text, re.M) is not None
+    # every copy (the main pass and the mask pass)
+    return re.sub(r"^(\s*)#define IGI_SHARE \d+", r"\g<1>#define IGI_SHARE " + ("1" if on else "0"), text, flags=re.M)
+
+
 def write_cell(out_dir, cell_name, res, lights=(), light_int=None):
     name = shader_name(cell_name)
     tex_dir = os.path.join(out_dir, "textures", "interiorgi")
@@ -278,6 +292,8 @@ def write_cell(out_dir, cell_name, res, lights=(), light_int=None):
     for k, v in enumerate(vols[:8]):
         add_sampler(f"igiTex{k}", f"{name}_{k}.dds", v)
     add_sampler("igiVis", f"{name}_vis.dds", vols[8])
+    if len(vols) > 9:
+        add_sampler("igiShare", f"{name}_share.dds", vols[9])
     smaps = res.get("shadow_maps", np.zeros((0, 1, 1), np.float32))
     simg, sres, scols = pack_shadow_maps(smaps)
     write_dds_2d_rgba16f(os.path.join(tex_dir, f"{name}_shadow.dds"), simg)
@@ -316,6 +332,7 @@ def write_cell(out_dir, cell_name, res, lights=(), light_int=None):
     text = text.replace("@SH_RES@", f"{float(sres):.1f}").replace("@SH_COLS@", f"{float(scols):.1f}")
     text = text.replace("@SH_ATLAS@", f"vec2({float(simg.shape[1]):.1f}, {float(simg.shape[0]):.1f})")
     text = text.replace("@RT@", "RT_" + name)
+    text = set_share(text)
     text = set_terrain(text, terrain_info(out_dir))
     print(f"  stored {info['kept']} bricks, atlas {tuple(info['atlas'])}")
     with open(os.path.join(sh_dir, name + ".omwfx"), "w", encoding="utf-8", newline="\n") as f:
@@ -331,12 +348,16 @@ MODEL_VERSION = "0.6"
 
 
 def is_current(shader_path):
-    """True if a cell shader exists and was made with the current lighting model."""
+    """True if a cell shader exists, was made with the current lighting model
+    and has all baked data the shader uses now.  Interior data added since:
+    the per-probe lamp shares (igiShare, 07.11.2026); bakes before it, and
+    before the NIF root fix of the same day, are baked again."""
     try:
         with open(shader_path, encoding="utf-8") as f:
-            return f'version = "{MODEL_VERSION}";' in f.read()
+            s = f.read()
     except OSError:
         return False
+    return f'version = "{MODEL_VERSION}";' in s and "sampler_3d igiShare {" in s
 
 
 def write_cells(out_dir, mapping):

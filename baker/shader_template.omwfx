@@ -164,6 +164,9 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
     // headroom of the InteriorGI core shaders (fog.glsl): the frame is drawn
     // 2 EV darker, so the fog colour in it is too.  Must match fog.glsl.
     #define IGI_HEADROOM 0.5325
+    // 1 = the bake stores per probe which lamps its bounced light comes
+    // from (igiShare); set by the writer from the samplers present
+    #define IGI_SHARE 0
 
     const vec3 GRID_ORIGIN = @ORIGIN@;
     const float GRID_SPACING = @SPACING@;
@@ -253,6 +256,31 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
     }
 
     float l1(vec4 c, vec3 n) { return c.x + dot(c.yzw, n); }
+
+    // Share of a probe's bounced light that still has its lamp.  The bake
+    // stores per probe the 4 baked lamps (shadow slots) with the largest
+    // share of the light bounced to it: (slot + 1) * 16 + share * 15.  A lamp
+    // taken or disabled has multiplier 0 in row 1 of the flicker target.
+    float shareKept(vec3 t)
+    {
+#if IGI_SHARE
+        vec4 v = omw_Texture3D(igiShare, t);
+        float gone = 0.0;
+        for (int j = 0; j < 4; ++j)
+        {
+            float x = floor(v[j] + 0.5);
+            if (x < 16.0)
+                continue;
+            float slot = floor(x / 16.0) - 1.0;
+            float w = (x - (slot + 1.0) * 16.0) / 15.0;
+            if (slot < float(NLAMP) && omw_Texture2D(@RT@, vec2((slot + 0.5) / 128.0, 0.75)).r <= 0.0)
+                gone += w;
+        }
+        return clamp(1.0 - gone, 0.0, 1.0);
+#else
+        return 1.0;
+#endif
+    }
 
     // Baked shadow maps of the lamps: per lamp an octahedral map (SH_RES^2)
     // of the distance from the lamp to the first surface, four lamps per
@@ -543,7 +571,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             w *= fa * fa + 0.02;
             if (s == 0)
                 w *= visWeight(a, P + N * 0.3 * GRID_SPACING - (GRID_ORIGIN + cc * GRID_SPACING));
-            vec3 e = vec3(max(l1(fetch(0, t), N), 0.0), max(l1(fetch(1, t), N), 0.0), max(l1(fetch(2, t), N), 0.0));
+            vec3 e = vec3(max(l1(fetch(0, t), N), 0.0), max(l1(fetch(1, t), N), 0.0), max(l1(fetch(2, t), N), 0.0))
+                   * shareKept(t);
             vec3 le = vec3(l1(fetch(5, t), N), l1(fetch(6, t), N), l1(fetch(7, t), N));
             accE[s] += w * e;
             accL[s] += w * le;
@@ -757,21 +786,25 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         // nearby surfaces loses its baked indirect light and gets theirs
         // (taken from the finished frame, exposure already in it)
         vec3 eDir = (dMap + dPhys) * exp2(uExposure);    // direct light
-        // Baked lamps taken away or disabled (flicker pass, row 1: m = 0):
-        // their direct light is gone above; their share of the bounced light
-        // is not stored per lamp, so the bounce is scaled by the share of the
-        // baked luminous flux still present (exact for one lamp per room,
-        // an average otherwise).
-        float fluxAll = 0.0;
-        float fluxNow = 0.0;
-        for (int k = 0; k < NLAMP; ++k)
+#if !IGI_SHARE
+        // Bakes without the per-probe lamp shares: the share of a taken lamp
+        // in the bounced light here is estimated from its flux and distance
+        // (walls not counted).  Only when a lamp is missing.
         {
-            float yk = dot(LAMP_COL[k].rgb, vec3(0.2126, 0.7152, 0.0722));
-            fluxAll += yk;
-            fluxNow += yk * min(omw_Texture2D(@RT@, vec2((float(k) + 0.5) / 128.0, 0.75)).r, 1.0);
+            float wAll = 0.0;
+            float wGone = 0.0;
+            for (int k = 0; k < NLAMP; ++k)
+            {
+                vec3 dv = LAMP_POS[k].xyz - P;
+                float wk = dot(LAMP_COL[k].rgb, vec3(0.2126, 0.7152, 0.0722)) / (dot(dv, dv) + LAMP_POS[k].w * LAMP_POS[k].w);
+                wAll += wk;
+                if (omw_Texture2D(@RT@, vec2((float(k) + 0.5) / 128.0, 0.75)).r <= 0.0)
+                    wGone += wk;
+            }
+            if (wGone > 0.0)
+                eInd *= 1.0 - wGone / wAll;
         }
-        if (fluxAll > 0.0)
-            eInd *= fluxNow / fluxAll;
+#endif
         vec3 eBake = eInd * gi.a * exp2(uExposure);      // baked indirect light after the screen AO
         vec3 eNear = gi.rgb;                             // screen GI
         // split screen (debug): the left half without one term

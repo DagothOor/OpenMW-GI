@@ -219,13 +219,50 @@ def direct_light(px, py, pz, nx, ny, nz, lpos, linten, lum, cutoff, shadows,
         out_rgb[2] += linten[l, 2] * f
 
 
+@njit(cache=True)
+def direct_light_share(px, py, pz, nx, ny, nz, ax, ay, az, lpos, linten, lum, cutoff,
+                       verts, tris, uv, col, tmat, mat_tex, mat_flags, mat_thr, atlas,
+                       bmin, bmax, ba, bb, order, town, seed, out_rgb, slot_of, srow):
+    """direct_light with shadows, plus per lamp the luminance it sends on
+    from this surface (albedo a): srow[slot] for the shader's baked lamps,
+    srow[-1] the total of all lamps."""
+    out_rgb[0] = 0.0; out_rgb[1] = 0.0; out_rgb[2] = 0.0
+    ns = srow.shape[0] - 1
+    for l in range(lpos.shape[0]):
+        lx = lpos[l, 0] - px; ly = lpos[l, 1] - py; lz = lpos[l, 2] - pz
+        d2 = lx * lx + ly * ly + lz * lz
+        if lum[l] < cutoff * d2:
+            continue
+        d = math.sqrt(d2)
+        lx /= d; ly /= d; lz /= d
+        cs = nx * lx + ny * ly + nz * lz
+        if cs <= 0.0:
+            continue
+        t, tri, bu, bv = intersect(px + nx * 0.5, py + ny * 0.5, pz + nz * 0.5, lx, ly, lz, d - 1.0, True,
+                                   verts, tris, uv, col, tmat, mat_tex, mat_flags, mat_thr, atlas,
+                                   bmin, bmax, ba, bb, order, seed * 31 + l, town, l)
+        if tri >= 0:
+            continue
+        f = cs / d2
+        r = linten[l, 0] * f; g = linten[l, 1] * f; b = linten[l, 2] * f
+        out_rgb[0] += r
+        out_rgb[1] += g
+        out_rgb[2] += b
+        y = 0.2126 * ax * r + 0.7152 * ay * g + 0.0722 * az * b
+        if y > 0.0:
+            s = slot_of[l]
+            if s >= 0 and s < ns:
+                srow[s] += y
+            srow[ns] += y
+
+
 # --------------------------------------------------------------------------
 # pass 1: trace all probe rays once, cache what the bounce iterations need
 # --------------------------------------------------------------------------
 @njit(parallel=True, cache=True)
 def trace_probes(probes, ids, nrays, lpos, linten, lum, cutoff, pp, ecol, ek, erad,
                  verts, tris, uv, col, emis, tmat, town, mat_tex, mat_glow, mat_flags, mat_thr, atlas,
-                 bmin, bmax, ba, bb, order, acol, kalb):
+                 bmin, bmax, ba, bb, order, acol, kalb, slot_of, nslots):
     P = probes.shape[0]
     hit_pos = np.zeros((P, nrays, 3), np.float32)
     hit_nrm = np.zeros((P, nrays, 3), np.float32)
@@ -238,6 +275,9 @@ def trace_probes(probes, ids, nrays, lpos, linten, lum, cutoff, pp, ecol, ek, er
     dun = np.zeros((P, 4), np.float32)               # shader-visible lights, unshadowed
     dext = np.zeros((P, 3, 4), np.float32)           # physical direct of hidden lights
     leng = np.zeros((P, 3, 4), np.float32)           # engine light of hidden lights
+    # light the probe gets after one bounce, per baked lamp (shadow slot) and
+    # in total (last column): which lamps its bounced light comes from
+    share = np.zeros((P, nslots + 1), np.float32)
     for p in prange(P):
         buf = np.zeros(12)
         drgb = np.zeros(3)
@@ -263,9 +303,10 @@ def trace_probes(probes, ids, nrays, lpos, linten, lum, cutoff, pp, ecol, ek, er
                 hit_pos[p, i, k] = buf[k]
                 hit_nrm[p, i, k] = buf[3 + k]
                 hit_alb[p, i, k] = buf[6 + k]
-            direct_light(buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], lpos, linten, lum, cutoff, True,
-                         verts, tris, uv, col, tmat, mat_tex, mat_flags, mat_thr, atlas,
-                         bmin, bmax, ba, bb, order, town, g * 7919 + i, drgb)
+            direct_light_share(buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7], buf[8],
+                               lpos, linten, lum, cutoff,
+                               verts, tris, uv, col, tmat, mat_tex, mat_flags, mat_thr, atlas,
+                               bmin, bmax, ba, bb, order, town, g * 7919 + i, drgb, slot_of, share[p])
             for k in range(3):
                 hit_l0[p, i, k] = buf[9 + k] + buf[6 + k] * drgb[k]
         backfrac[p] = nback / nrays
@@ -309,7 +350,7 @@ def trace_probes(probes, ids, nrays, lpos, linten, lum, cutoff, pp, ecol, ek, er
                     e = linten[l, c] / d2
                     dext[p, c, 0] += 0.25 * e
                     dext[p, c, 1] += 0.5 * e * lx; dext[p, c, 2] += 0.5 * e * ly; dext[p, c, 3] += 0.5 * e * lz
-    return hit_pos, hit_nrm, hit_alb, hit_l0, hit_state, hit_t, backfrac, dsh, dun, dext, leng
+    return hit_pos, hit_nrm, hit_alb, hit_l0, hit_state, hit_t, backfrac, dsh, dun, dext, leng, share
 
 
 # --------------------------------------------------------------------------
@@ -604,6 +645,32 @@ def shadow_maps(lpos, lidx, R, verts, tris, uv, col, tmat, mat_tex, mat_flags, m
 # --------------------------------------------------------------------------
 # driver
 # --------------------------------------------------------------------------
+SHARE_N = 4        # lamps per probe whose share of the bounced light is stored
+SHARE_Q = 15.0     # share quantised to 1/15 (4 bits)
+
+
+def pack_share(share):
+    """per probe the SHARE_N lamps (shadow slots) with the largest share of
+    the light bounced to it, as one float16-exact number each:
+    (slot + 1) * 16 + round(share * 15); 0 = none.  Slots above 126 are not
+    stored (their removal does not change the bounce)."""
+    P = share.shape[0]
+    ns = share.shape[1] - 1
+    out = np.zeros((P, SHARE_N), np.float32)
+    if ns == 0:
+        return out
+    tot = np.maximum(share[:, ns], 1e-30)
+    frac = share[:, :ns] / tot[:, None]
+    order = np.argsort(-frac, axis=1)[:, :SHARE_N]
+    for j in range(order.shape[1]):
+        s = order[:, j]
+        f = frac[np.arange(P), s]
+        q = np.round(f * SHARE_Q)
+        ok = (q > 0) & (s < 127)
+        out[:, j] = np.where(ok, (s + 1) * 16.0 + q, 0.0)
+    return out
+
+
 def bake(sc, spacing=64.0, nrays=192, bounces=4, cutoff=2e-4, margin=0.25, albedo_scale=1.0, log=print):
     v = sc["verts"]
     lo = v.min(0) + spacing * margin
@@ -631,13 +698,20 @@ def bake(sc, spacing=64.0, nrays=192, bounces=4, cutoff=2e-4, margin=0.25, albed
     ids = np.nonzero(valid_flat)[0].astype(np.int64)
     log(f"  valid probes: {len(ids)} / {valid.size} (classified in {time.time() - t0:.1f}s)")
 
+    # lamps with a shadow map = the shader's baked lamps (index = slot)
+    lidx = np.array([i for i, L in enumerate(sc["lights"])
+                     if pp[i] == 1 and L.get("phys_intensity") is None], np.int64)
+    slot_of = np.full(len(lpos), -1, np.int64)
+    slot_of[lidx] = np.arange(len(lidx))
+
     # 2) full tracing only for valid probes
     t0 = time.time()
-    hp, hn, ha, hl, hs, ht, _bf, dsh, dun, dext, leng = trace_probes(
+    hp, hn, ha, hl, hs, ht, _bf, dsh, dun, dext, leng, share = trace_probes(
         probes[ids], ids, nrays, lpos, linten, lum, cutoff, pp, ecol, ek, erad,
         sc["verts"], sc["tris"], sc["uv"], sc["col"], sc["emis"], sc["tmat"], sc["town"],
         sc["mat_tex"], sc["mat_glow"], sc["mat_flags"], sc["mat_thr"], sc["atlas"],
-        sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"], sc["acol"], sc["mat_kalb"] * float(albedo_scale))
+        sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"], sc["acol"], sc["mat_kalb"] * float(albedo_scale),
+        slot_of, len(lidx))
     log(f"  traced in {time.time() - t0:.1f}s")
     vflat = vis_moments(ids, nrays, ht, float(spacing))
 
@@ -663,8 +737,6 @@ def bake(sc, spacing=64.0, nrays=192, bounces=4, cutoff=2e-4, margin=0.25, albed
     hidden = int((pp == 0).sum())
     log(f"  lights: {len(pp)} total, {hidden} not visible to post shaders (empty/negative)")
     # shadow maps for lamps the shader sees
-    lidx = np.array([i for i, L in enumerate(sc["lights"])
-                     if pp[i] == 1 and L.get("phys_intensity") is None], np.int64)
     t0 = time.time()
     smaps = shadow_maps(lpos, lidx, SH_RES, sc["verts"], sc["tris"], sc["uv"], sc["col"], sc["tmat"],
                         sc["mat_tex"], sc["mat_flags"], sc["mat_thr"], sc["atlas"],
@@ -681,5 +753,6 @@ def bake(sc, spacing=64.0, nrays=192, bounces=4, cutoff=2e-4, margin=0.25, albed
         f[:, :, 1:] |= filled[:, :, :-1]; f[:, :, :-1] |= filled[:, :, 1:]
         filled = f
     return dict(origin=origin, spacing=float(spacing), dims=dims, eind=eout, ebounce=coef, filled=filled,
+                share=scatter(pack_share(share), (4,)),
                 shadow_maps=smaps, shadow_lights=lidx,
                 shadow=shadow, leng=leng, valid=valid, vis=vis)
