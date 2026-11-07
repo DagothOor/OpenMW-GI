@@ -131,7 +131,7 @@ def rebuild_exterior(s, name):
     # horizon format: shaders from before the distance format have no line, bits
     t = t.replace("@HSDF@", grab(s, r"#define IGI_HOR_SDF (\w+)") or "0")
     # the terrain horizon map: kept as the file has it (main() sets it by the mod folder)
-    t = writer.set_terrain(t, "sampler_2d igiTerrHor " in s)
+    t = writer.set_terrain(t, writer.terrain_consts(s))
     return t, []
 
 
@@ -142,15 +142,7 @@ def main():
     args = ap.parse_args()
     sh_dir = os.path.join(args.out, "shaders")
     done, failed, same = 0, [], 0
-    # terrain horizon map for distant sun shadows: made from baker/terrain/
-    # horizon_ao_map.png (Liam's map, see terrain_map.py) when that is newer
-    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "terrain", "horizon_ao_map.png")
-    dds = os.path.join(args.out, "textures", "interiorgi", writer.TERRAIN_DDS)
-    if not args.dry_run and os.path.exists(src) and (
-            not os.path.exists(dds) or os.path.getmtime(dds) < os.path.getmtime(src)):
-        import terrain_map
-        terrain_map.build(src, args.out)
-    terrain = writer.terrain_present(args.out)
+    terrain = writer.terrain_info(args.out)   # terrain sun map (terrain_bake.py)
     for p in sorted(glob.glob(os.path.join(sh_dir, "igi_*.omwfx"))):
         name = os.path.splitext(os.path.basename(p))[0]
         if name in ("igi_exposure", "igi_flicker", "igi_ext_sky") or name.endswith("_backup"):

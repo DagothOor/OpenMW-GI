@@ -24,7 +24,7 @@ DEFAULTS = {
     "albedo": "", "albedo_suffix": "",
     "cells": "vivec*", "skip_existing": True, "phys_flames": True,
     "regions": "", "boxes": "1,-15,6,-8", "grids": "", "pad": "0",
-    "spacing": "128", "rays": "128", "bounces": "3", "suns": "9", "hor": "32", "hor_fmt": "moments",
+    "spacing": "128", "rays": "128", "bounces": "3", "suns": "9", "hor": "32", "hor_fmt": "moments", "terr_spacing": "128",
     "vc_out": r"D:\SteamLibrary\steamapps\common\Morrowind\mods\VertexColorFix",
     "vanilla_dirs": r"D:\SteamLibrary\steamapps\common\Morrowind\mods\optimization patch",
     "ao_out": r"D:\SteamLibrary\steamapps\common\Morrowind\mods\AOBaked",
@@ -97,6 +97,9 @@ def build_command(job, s):
         for g in lines(s["grids"]):
             cmd += ["--grid=" + g.replace(" ", "")]
         return cmd + albedo
+    if job == "terrain":
+        return py + [os.path.join(HERE, "terrain_bake.py"), "--cfg", s["cfg"], "--out", s["out"],
+                     "--spacing", s.get("terr_spacing") or "128"]
     if job == "patch":
         return py + [os.path.join(HERE, "patch_shaders.py"), "--out", s["out"]]
     if job == "vcfix":
@@ -243,7 +246,13 @@ button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:
 <option value=moments>моменты восхода и захода (4 байта, как биты)</option>
 <option value=sdf>расстояние до края (вчетверо больше)</option>
 <option value=bits>биты (старый, шаг 16)</option></select></div></div>
-<button onclick="run('exteriors')">Запечь экстерьеры</button></section>
+<button onclick="run('exteriors')">Запечь экстерьеры</button>
+<h2>Тени от гор вдали</h2>
+<div class=hint>Для каждой вершины ландшафта всего мира — когда солнце выходит из-за рельефа и когда за него уходит. Работает дальше карты теней движка там, где нет своей карты теней от солнца. Только ландшафт, без объектов. Шейдеры обновляются сами.</div>
+<div class=row><div><label>Шаг, единиц</label><select id=terr_spacing>
+<option value=128>128 (каждая вершина ландшафта)</option>
+<option value=256>256 (вчетверо меньше памяти)</option></select></div></div>
+<button onclick="run('terrain')">Запечь тени ландшафта</button></section>
 
 <section><h2>Модели</h2>
 <label>Папки модов, которые только перепаковывают ванильные модели (MOP)</label><textarea id=vanilla_dirs></textarea>
@@ -286,7 +295,7 @@ button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:
 <div id=status>—</div><button class=sec id=stop onclick="stopJob()">Остановить</button>
 <div id=log></div></div></main>
 <script>
-const F=['cfg','out','albedo','albedo_suffix','cells','skip_existing','phys_flames','regions','boxes','grids','pad','spacing','rays','bounces','suns','hor','hor_fmt','vc_out','vanilla_dirs','ao_out','ao_src','ao_base','ao_vanilla','ao_rays','ao_bounces','ao_maxdist','ao_replace','orm_out','alb_lift','alb_strength','alb_table_on','alb_table','material_maps','int_area','game','game_maps'];
+const F=['cfg','out','albedo','albedo_suffix','cells','skip_existing','phys_flames','regions','boxes','grids','pad','spacing','rays','bounces','suns','hor','hor_fmt','terr_spacing','vc_out','vanilla_dirs','ao_out','ao_src','ao_base','ao_vanilla','ao_rays','ao_bounces','ao_maxdist','ao_replace','orm_out','alb_lift','alb_strength','alb_table_on','alb_table','material_maps','int_area','game','game_maps'];
 let total=0,wasRunning=false;
 function vals(){const o={};for(const k of F){const e=document.getElementById(k);o[k]=e.type=='checkbox'?e.checked:e.value}return o}
 async function init(){const s=await (await fetch('/settings')).json();for(const k of F){const e=document.getElementById(k);if(e.type=='checkbox')e.checked=!!s[k];else e.value=s[k]??''}

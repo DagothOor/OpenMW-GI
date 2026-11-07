@@ -316,7 +316,7 @@ def write_cell(out_dir, cell_name, res, lights=(), light_int=None):
     text = text.replace("@SH_RES@", f"{float(sres):.1f}").replace("@SH_COLS@", f"{float(scols):.1f}")
     text = text.replace("@SH_ATLAS@", f"vec2({float(simg.shape[1]):.1f}, {float(simg.shape[0]):.1f})")
     text = text.replace("@RT@", "RT_" + name)
-    text = set_terrain(text, terrain_present(out_dir))
+    text = set_terrain(text, terrain_info(out_dir))
     print(f"  stored {info['kept']} bricks, atlas {tuple(info['atlas'])}")
     with open(os.path.join(sh_dir, name + ".omwfx"), "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
@@ -643,7 +643,7 @@ def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, na
     text = text.replace("@GLOBAL@", "true" if global_shader else "false")
     for k_, v_ in hconst.items():
         text = text.replace("@" + k_ + "@", v_)
-    text = set_terrain(text, terrain_present(out_dir))
+    text = set_terrain(text, terrain_info(out_dir))
     print(f"  stored {info['kept']} bricks, atlas {tuple(info['atlas'])}")
     with open(os.path.join(sh_dir, name + ".omwfx"), "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
@@ -652,26 +652,58 @@ def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, na
     return name, (float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1]))
 
 
-TERRAIN_DDS = "igi_terrain_hor.dds"
+TERRAIN_DDS = "igi_terrain_sun.dds"
 TERRAIN_SAMPLER = (
-    "sampler_2d igiTerrHor {\n"
+    "sampler_2d igiTerrSun {\n"
     f"    source = \"textures/interiorgi/{TERRAIN_DDS}\";\n"
     "    min_filter = linear_mipmap_linear;\n    mag_filter = linear;\n"
     "    wrap_s = clamp_to_edge;\n    wrap_t = clamp_to_edge;\n}\n")
 
 
-def terrain_present(out_dir):
-    """the terrain horizon map (terrain_map.py) is in the mod folder"""
-    return os.path.exists(os.path.join(out_dir, "textures", "interiorgi", TERRAIN_DDS))
+def terrain_info(out_dir):
+    """the terrain sun map's geometry (terrain_bake.py) if it is in the mod folder, else None"""
+    d = os.path.join(out_dir, "textures", "interiorgi")
+    if not os.path.exists(os.path.join(d, TERRAIN_DDS)):
+        return None
+    try:
+        with open(os.path.join(d, "igi_terrain_sun.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
 
 
-def set_terrain(text, on):
-    """Exterior shader text with the terrain horizon map switched on or off:
-    its sampler first in the file (or none), #define IGI_TERRAIN 1 (or 0)."""
+def terrain_consts(text):
+    """the terrain sun map's geometry as written in a shader (for a rebuild), or None"""
     import re
-    text = re.sub(r"^sampler_2d igiTerrHor \{.*?^\}\n", "", text, flags=re.S | re.M)
+    if "sampler_2d igiTerrSun " not in text:
+        return None
+    g = re.search(r"const vec4 TERR_GEOM = vec4\(([^)]*)\);", text)
+    z = re.search(r"const vec2 TERR_SIZE = vec2\(([^)]*)\);", text)
+    if not g or not z:
+        return None
+    gv = [float(x) for x in g.group(1).split(",")]
+    zv = [float(x) for x in z.group(1).split(",")]
+    if len(gv) != 4 or len(zv) != 2:
+        return None
+    return dict(origin=gv[:2], spacing=gv[2], gap=gv[3], size=zv)
+
+
+def set_terrain(text, info):
+    """Exterior shader text with the terrain sun map switched on (info: its
+    geometry, terrain_info) or off (None): sampler first in the file or none,
+    #define IGI_TERRAIN 1 or 0, the geometry constants."""
+    import re
+    text = re.sub(r"^sampler_2d igiTerr\w+ \{.*?^\}\n", "", text, flags=re.S | re.M)
     text = text.replace("#define IGI_TERRAIN 1", "#define IGI_TERRAIN 0")
-    if on:
+    if info is None:
+        geom, size = "0.0, 0.0, 128.0, 8.0", "2.0"
+    else:
+        o = info["origin"]
+        geom = f"{float(o[0]):.1f}, {float(o[1]):.1f}, {float(info['spacing']):.1f}, {float(info['gap']):.1f}"
+        size = f"{float(info['size'][0]):.1f}, {float(info['size'][1]):.1f}"
+    text = re.sub(r"const vec4 TERR_GEOM = vec4\([^)]*\);", f"const vec4 TERR_GEOM = vec4({geom});", text)
+    text = re.sub(r"const vec2 TERR_SIZE = vec2\([^)]*\);", f"const vec2 TERR_SIZE = vec2({size});", text)
+    if info is not None:
         text = TERRAIN_SAMPLER + text.replace("#define IGI_TERRAIN 0", "#define IGI_TERRAIN 1")
     return text
 

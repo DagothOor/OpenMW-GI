@@ -277,9 +277,10 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
     #define IGI_HOR_SDF @HSDF@
     // 1 in the cell variants written by far.py (pass igifar, render target _far)
     #define IGI_FAR 0
-    // 1 when the mod has textures/interiorgi/igi_terrain_hor.dds (terrain_map.py:
-    // terrain horizon angles from Liam's horizon map), sampler igiTerrHor
+    // 1 when the mod has the terrain sun map (terrain_bake.py), sampler igiTerrSun
     #define IGI_TERRAIN 0
+    const vec4 TERR_GEOM = vec4(0.0, 0.0, 128.0, 8.0);   // origin x, y; spacing; gap
+    const vec2 TERR_SIZE = vec2(2.0);                    // vertices x, y
     const float HOR_SDF_MAX = 1.5;   // cells, horizon.SDF_MAX
 
     float quickstep(float x)
@@ -1224,39 +1225,43 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
 #endif
 
 #if IGI_TERRAIN
-    // Terrain horizon map (terrain_map.py): per terrain vertex (128 units) the
-    // horizon angle towards the east (L) and the west (A), traced about 10
-    // degrees south of the east-west line, terrain only.  Texel i sits at the
-    // vertex i counted from TERR_ORIGIN; stored v -> slope TERR_K * tan(v pi/2).
-    const vec2 TERR_ORIGIN = vec2(-229376.0, -475136.0);
-    const vec2 TERR_TEXELS = vec2(4992.0, 5888.0);
-    const float TERR_K = 0.244;
-
-    vec2 terrainUV(vec3 P)
+    // Terrain sun map (terrain_bake.py): per terrain vertex the orbit at which
+    // the sun comes out from behind the terrain (rise, left half of the
+    // texture) and the one at which it goes behind it (set, right half),
+    // over the whole world's terrain along the sun's exact path; objects not
+    // included.  Texel i at vertex i from TERR_GEOM.xy, TERR_GEOM.z units
+    // apart, TERR_GEOM.w texels between the halves.
+    vec4 terrainUV(vec3 P)
     {
-        return ((P.xy - TERR_ORIGIN) / 128.0 + 0.5) / TERR_TEXELS;
+        vec2 w = vec2(2.0 * TERR_SIZE.x + TERR_GEOM.w, TERR_SIZE.y);
+        vec2 t = (P.xy - TERR_GEOM.xy) / TERR_GEOM.z + 0.5;
+        return vec4(t / w, (t + vec2(TERR_SIZE.x + TERR_GEOM.w, 0.0)) / w);
     }
 
-    // share of the sun's disc (angular radius r) above a straight horizon at
-    // angle h, the disc's centre at angle e
-    float discAbove(float e, float h, float r)
+    // share of the sun's disc (angular radius r) in front of an edge that
+    // the disc's centre has passed by the angle e (negative: not yet)
+    float discAbove(float e, float r)
     {
-        float t = clamp((e - h) / r, -1.0, 1.0);
+        float t = clamp(e / r, -1.0, 1.0);
         return 0.5 + (t * sqrt(1.0 - t * t) + asin(t)) / 3.14159265;
     }
 
-    // sun visibility over the terrain at a point; tap = the map at terrainUV(P)
-    // (fetched in main outside any branch, so that the mipmap level is right)
-    float terrainShadow(vec4 tap, vec2 tuv, vec3 l, float r, out float found)
+    vec3 terrSunDir(float o)
     {
-        found = (all(greaterThanEqual(tuv, vec2(0.0))) && all(lessThanEqual(tuv, vec2(1.0)))) ? 1.0 : 0.0;
+        return normalize(vec3(400.0 * o, -75.0, MATCH_SUN ? 400.0 - abs(400.0 * o) : 100.0));
+    }
+
+    // sun visibility over the terrain; rs = (rise, set) read at terrainUV(P)
+    // (in main outside any branch, so that the mipmap level is right)
+    float terrainShadow(vec2 rs, vec3 P, float orbit, float r, out float found)
+    {
+        vec2 t = (P.xy - TERR_GEOM.xy) / TERR_GEOM.z;
+        found = (all(greaterThanEqual(t, vec2(0.0))) && all(lessThanEqual(t, TERR_SIZE - 1.0))) ? 1.0 : 0.0;
         if (found < 0.5)
             return 1.0;
-        float e = asin(clamp(l.z, -1.0, 1.0));
-        float hE = atan(TERR_K * tan(min(tap.r, 0.995) * 1.5707963));
-        float hW = atan(TERR_K * tan(min(tap.a, 0.995) * 1.5707963));
-        float w = smoothstep(-0.2, 0.2, l.x / max(length(l.xy), 1e-4));   // 1: the sun in the east
-        return mix(discAbove(e, hW, r), discAbove(e, hE, r), w);
+        // angle the sun moves per unit of orbit, here
+        float w = length(terrSunDir(orbit + 0.005) - terrSunDir(orbit - 0.005)) / 0.01;
+        return min(discAbove((orbit - rs.x) * w, r), discAbove((rs.y - orbit) * w, r));
     }
 #endif
 
@@ -1313,8 +1318,8 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
         float specShare = oddPx ? vOwn : max(vOther, 0.0);
         vec3 P = omw_GetWorldPosFromUV(uv);
 #if IGI_TERRAIN
-        vec2 terrUV = terrainUV(P);
-        vec4 terrTap = omw_Texture2D(igiTerrHor, terrUV);
+        vec4 terrUV = terrainUV(P);
+        vec2 terrRS = vec2(omw_Texture2D(igiTerrSun, terrUV.xy).r, omw_Texture2D(igiTerrSun, terrUV.zw).r);
 #endif
         vec4 cm = cmaskFiltered(uv);   // x: sun, y: lamps (screen space shadows), z: occluder distance, w: found
         vec4 gi = giFiltered(uv);      // near field: rgb light, a occlusion
@@ -1458,7 +1463,7 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
 #endif
 #if IGI_TERRAIN
                     if (fx < 0.5)
-                        Sx = terrainShadow(terrTap, terrUV, l, halfAngle, fx);
+                        Sx = terrainShadow(terrRS, P, orbit, halfAngle, fx);
 #endif
                     if (fx > 0.5)
                         Sphys = mix(Sphys, min(dvis, Sx), wf);
@@ -1500,7 +1505,7 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
 #endif
 #if IGI_TERRAIN
                 if (fx < 0.5)
-                    Sx = min(dvis, terrainShadow(terrTap, terrUV, l, halfAngle, fx));
+                    Sx = min(dvis, terrainShadow(terrRS, P, orbit, halfAngle, fx));
 #endif
                 if (fx > 0.5)
                     Sfar = Sx;
