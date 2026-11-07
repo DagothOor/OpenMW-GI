@@ -757,6 +757,21 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         // nearby surfaces loses its baked indirect light and gets theirs
         // (taken from the finished frame, exposure already in it)
         vec3 eDir = (dMap + dPhys) * exp2(uExposure);    // direct light
+        // Baked lamps taken away or disabled (flicker pass, row 1: m = 0):
+        // their direct light is gone above; their share of the bounced light
+        // is not stored per lamp, so the bounce is scaled by the share of the
+        // baked luminous flux still present (exact for one lamp per room,
+        // an average otherwise).
+        float fluxAll = 0.0;
+        float fluxNow = 0.0;
+        for (int k = 0; k < NLAMP; ++k)
+        {
+            float yk = dot(LAMP_COL[k].rgb, vec3(0.2126, 0.7152, 0.0722));
+            fluxAll += yk;
+            fluxNow += yk * min(omw_Texture2D(@RT@, vec2((float(k) + 0.5) / 128.0, 0.75)).r, 1.0);
+        }
+        if (fluxAll > 0.0)
+            eInd *= fluxNow / fluxAll;
         vec3 eBake = eInd * gi.a * exp2(uExposure);      // baked indirect light after the screen AO
         vec3 eNear = gi.rgb;                             // screen GI
         // split screen (debug): the left half without one term

@@ -166,16 +166,54 @@ local function typeOfLight(obj)
     return flickerTypes[string.lower(tostring(rec.id))]
 end
 
+local MAX_HERE = 128                   -- size of uHere in the shaders
+local hereList = nil                   -- positions of the light objects in the scene, nil = too many
+local scansHere = 0                    -- scans since the last cell change
+
+-- false only for an object switched off by a script (obj.enabled may be
+-- missing in older builds: then every object counts as enabled)
+local function isEnabled(obj)
+    local ok, e = pcall(function() return obj.enabled end)
+    return not ok or e ~= false
+end
+
 local function scanStatic()
     staticLights = {}
+    local here = {}
     for _, obj in ipairs(nearby.items) do
-        if types.Light.objectIsInstance(obj) then
+        if types.Light.objectIsInstance(obj) and obj.count > 0 and isEnabled(obj) then
+            table.insert(here, obj.position)
             local t = typeOfLight(obj)
             if t then
                 table.insert(staticLights, { pos = obj.position, code = t * 1000 + seedOf(obj) })
             end
         end
     end
+    if #here > MAX_HERE then
+        hereList = nil
+    else
+        hereList = here
+    end
+end
+
+-- the light objects present now, for the baked lamps (flicker pass):
+-- a lamp taken or disabled gives no light
+local function sendHere(shader)
+    if hereList == nil then
+        pcall(shader.setFloat, shader, 'uHereN', -1.0)
+        return
+    end
+    local arr = {}
+    for i = 1, MAX_HERE do
+        local p = hereList[i]
+        if p then
+            arr[i] = util.vector4(p.x, p.y, p.z, 1)
+        else
+            arr[i] = util.vector4(0, 0, 0, 0)
+        end
+    end
+    pcall(shader.setVector4Array, shader, 'uHere', arr)
+    pcall(shader.setFloat, shader, 'uHereN', #hereList)
 end
 
 local function collect()
@@ -348,6 +386,10 @@ return {
                 currentKey = key
                 switchTo(key)
                 rescanTimer = 0
+                scansHere = 0
+                if current then
+                    pcall(current.setFloat, current, 'uHereN', -1.0)
+                end
             end
             if current == nil then
                 return
@@ -356,6 +398,12 @@ return {
             if rescanTimer <= 0 then
                 rescanTimer = RESCAN
                 scanStatic()
+                -- the first scan after entering may run before the cell's
+                -- objects are listed: it would switch every lamp off
+                scansHere = scansHere + 1
+                if scansHere >= 2 and string.sub(currentKey or '', 1, 4) ~= 'ext:' then
+                    sendHere(current)
+                end
             end
             if string.sub(currentKey or '', 1, 4) ~= 'ext:' then
                 pcall(current.setVector4Array, current, 'uFlick', collect())

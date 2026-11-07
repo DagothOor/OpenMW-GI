@@ -25,6 +25,21 @@ uniform_vec4 uFlick {
     description = "Flickering lights near the player, set by scripts/interiorgi/player.lua: xyz position, w = type * 1000 + seed.";
 }
 
+uniform_vec4 uHere {
+    default = vec4(0.0, 0.0, 0.0, 0.0);
+    size = 128;
+    static = false;
+    description = "Positions of the light objects present in the cell now (player.lua): a baked lamp with none of them near is gone (taken, disabled) and gives no light.";
+}
+
+uniform_float uHereN {
+    default = -1.0;
+    min = -1.0;
+    max = 128.0;
+    static = false;
+    description = "Number of entries in uHere; -1 = not known (all baked lamps count as present).";
+}
+
 fragment flick(target=@RT@) {
     omw_In vec2 omw_TexCoord;
 
@@ -47,6 +62,7 @@ fragment flick(target=@RT@) {
     // radius of the glowing part of each baked lamp (soft shadows)
     const float LSIZE[NFLICK] = float[NFLICK](@LSIZE@);
     const float FLICK_RADIUS = 160.0;
+    const float HERE_RADIUS = 96.0;
     const float TAU = 6.2831853;
 
     float h1(float n)
@@ -106,6 +122,28 @@ fragment flick(target=@RT@) {
                 float sl = floor(FLICK[i].w / 8.0 + 0.001);
                 float ft = FLICK[i].w - sl * 8.0;
                 mk = flickMul(ft * 1000.0 + mod(sl * 37.0, 997.0));
+                // Is the lamp still there?  The script lists the light
+                // objects of the cell by their origin; the baked lamp
+                // position is its light node, which lies within a few dozen
+                // units of the origin (HERE_RADIUS).  Two lamps closer than
+                // that cannot be told apart: one taken leaves both lit.
+                if (uHereN > -0.5)
+                {
+                    bool here = false;
+                    for (int j = 0; j < 128; ++j)
+                    {
+                        if (float(j) >= uHereN)
+                            break;
+                        vec3 dv = uHere[j].xyz - FLICK[i].xyz;
+                        if (dot(dv, dv) < HERE_RADIUS * HERE_RADIUS)
+                        {
+                            here = true;
+                            break;
+                        }
+                    }
+                    if (!here)
+                        mk = 0.0;
+                }
             }
             omw_FragColor = vec4(mk, 0.0, 0.0, 1.0);
             return;
