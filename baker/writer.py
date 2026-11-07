@@ -192,6 +192,10 @@ def smaa_text():
     src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
     src = re.sub(r"//[^\n]*", "", src)
     src = "\n".join(line for line in src.splitlines() if line.strip())
+    # OMWFX puts the shared block into the vertex shaders too, and NVIDIA
+    # refuses discard there. The only discards are in the three reference
+    # edge detectors (all return float2), which our edges pass does not use.
+    src = src.replace("discard;", "return float2(0.0, 0.0);")
     with open(os.path.join(HERE, "smaa_template.omwfx"), encoding="utf-8") as f:
         return f.read().replace("@SMAA_HLSL@", src)
 
