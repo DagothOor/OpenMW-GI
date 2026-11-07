@@ -316,6 +316,7 @@ def write_cell(out_dir, cell_name, res, lights=(), light_int=None):
     text = text.replace("@SH_RES@", f"{float(sres):.1f}").replace("@SH_COLS@", f"{float(scols):.1f}")
     text = text.replace("@SH_ATLAS@", f"vec2({float(simg.shape[1]):.1f}, {float(simg.shape[0]):.1f})")
     text = text.replace("@RT@", "RT_" + name)
+    text = set_terrain(text, terrain_present(out_dir))
     print(f"  stored {info['kept']} bricks, atlas {tuple(info['atlas'])}")
     with open(os.path.join(sh_dir, name + ".omwfx"), "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
@@ -642,12 +643,37 @@ def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, na
     text = text.replace("@GLOBAL@", "true" if global_shader else "false")
     for k_, v_ in hconst.items():
         text = text.replace("@" + k_ + "@", v_)
+    text = set_terrain(text, terrain_present(out_dir))
     print(f"  stored {info['kept']} bricks, atlas {tuple(info['atlas'])}")
     with open(os.path.join(sh_dir, name + ".omwfx"), "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
     lo = res["origin"]
     hi = res["origin"] + (np.array(res["dims"]) - 1) * res["spacing"]
     return name, (float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1]))
+
+
+TERRAIN_DDS = "igi_terrain_hor.dds"
+TERRAIN_SAMPLER = (
+    "sampler_2d igiTerrHor {\n"
+    f"    source = \"textures/interiorgi/{TERRAIN_DDS}\";\n"
+    "    min_filter = linear_mipmap_linear;\n    mag_filter = linear;\n"
+    "    wrap_s = clamp_to_edge;\n    wrap_t = clamp_to_edge;\n}\n")
+
+
+def terrain_present(out_dir):
+    """the terrain horizon map (terrain_map.py) is in the mod folder"""
+    return os.path.exists(os.path.join(out_dir, "textures", "interiorgi", TERRAIN_DDS))
+
+
+def set_terrain(text, on):
+    """Exterior shader text with the terrain horizon map switched on or off:
+    its sampler first in the file (or none), #define IGI_TERRAIN 1 (or 0)."""
+    import re
+    text = re.sub(r"^sampler_2d igiTerrHor \{.*?^\}\n", "", text, flags=re.S | re.M)
+    text = text.replace("#define IGI_TERRAIN 1", "#define IGI_TERRAIN 0")
+    if on:
+        text = TERRAIN_SAMPLER + text.replace("#define IGI_TERRAIN 0", "#define IGI_TERRAIN 1")
+    return text
 
 
 def expand_ext(template, rt_name):
