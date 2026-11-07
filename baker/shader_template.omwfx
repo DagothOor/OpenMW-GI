@@ -99,7 +99,7 @@ fragment cmask(target=@CMRT@, rt1=@RT@) {
             float a0 = 1.0 / (att.x + att.y * d0 + att.z * d0 * d0);
             float li = dot(pow(max(omw_GetPointLightDiffuse(i), vec3(0.0)), vec3(2.2)), LWm) * d0 * d0 * pow(a0, 2.2) * cs / max(d * d, 1.0);
             t0 += li;
-            c0 += li * contactShadow(P, N, l, min(uContactLength, d - 48.0), rot, jit, IGI_LAMP_THICK);
+            c0 += li * contactShadow(P, N, l, min(uContactLength, d - 48.0), rot, jit, IGI_LAMP_THICK, IGI_LAMP_SIZE / max(d, 1.0));
         }
         float t1 = 0.0, c1 = 0.0;
         for (int k = 0; k < NLAMP; ++k)
@@ -114,7 +114,7 @@ fragment cmask(target=@CMRT@, rt1=@RT@) {
                 continue;
             float li = dot(LAMP_COL[k].rgb, LWm) * cs / max(d * d, 1.0);
             t1 += li;
-            c1 += li * contactShadow(P, N, l, min(uContactLength, d - max(3.0 * LAMP_COL[k].w, 48.0)), rot, jit, IGI_LAMP_THICK);
+            c1 += li * contactShadow(P, N, l, min(uContactLength, d - max(3.0 * LAMP_COL[k].w, 48.0)), rot, jit, IGI_LAMP_THICK, (LAMP_COL[k].w > 0.0 ? LAMP_COL[k].w : IGI_LAMP_SIZE) / max(d, 1.0));
         }
         omw_FragColor = vec4(t0 > 1e-9 ? c0 / t0 : 1.0, t1 > 1e-9 ? c1 / t1 : 1.0, 1.0, 1.0);
     }
@@ -408,7 +408,16 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
     // depth buffer only knows front surfaces: a ray that passes behind a
     // body deeper than this is not shadowed by it, so a person (~40 units
     // deep) needs ~48, or only the outline of the shadow remains.
-    float contactShadow(vec3 P, vec3 N, vec3 l, float len, float rnd, float jit, float thick)
+    // flame radius of a lamp without a baked size (engine lights), units
+    #define IGI_LAMP_SIZE 4.0
+    // Visibility of a light of angular radius 'cone' along a short screen space
+    // ray.  Each pixel tests ONE direction inside the light's cone (angle rnd,
+    // radius from a second interleaved pattern); the mask pass's 5x5 filter
+    // averages the neighbours' directions, which gives the share of the light
+    // seen: a penumbra as wide as the light makes it, no wider.  A blocker
+    // anywhere on the ray shadows fully, however far from the receiver (no
+    // sum over steps, which made shadows fade away from their object).
+    float contactShadow(vec3 P, vec3 N, vec3 l, float len, float rnd, float jit, float thick, float cone)
     {
         if (len <= 1.0)
             return 1.0;
@@ -416,21 +425,16 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         vec3 startW = P + N * max(0.5, 0.001 * zp);
         vec3 t1 = normalize(abs(l.z) < 0.9 ? cross(l, vec3(0.0, 0.0, 1.0)) : cross(l, vec3(1.0, 0.0, 0.0)));
         vec3 t2 = cross(l, t1);
+        float a = rnd * 6.2831853;
+        float u = fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(5.0, 3.0), vec2(0.06711056, 0.00583715))));
+        vec3 dir = normalize(l + (t1 * cos(a) + t2 * sin(a)) * (cone * sqrt(u)));
         mat4 vp = omw.projectionMatrix * omw.viewMatrix;
-        float rot = rnd * 6.2831853;
-        float occ = 0.0;
+        float hit = 0.0;
         for (int k = 0; k < 24; ++k)
         {
             float s = (float(k) + jit) / 24.0;   // jit 0.5 = fixed steps; the mask pass jitters and filters
             float t = mix(s, s * s, 0.7) * len;
-            // 3D penumbra cone (0.018 rad ~ 1 deg): spreads the 24 samples over
-            // the width of the light, so edges come out soft instead of binary.
-            // The spiral is still rotated per pixel - that is quasi uniform and
-            // does not change which depths are sampled; only the ORDER of the
-            // steps used to follow a per-pixel random number, and that is what
-            // made each pixel pick a different subset and flicker (the speckle).
-            float a = float(k) * 2.39996323 + rot;
-            vec3 Q = startW + l * t + (t1 * cos(a) + t2 * sin(a)) * (0.018 * t);
+            vec3 Q = startW + dir * t;
             vec4 clip = vp * vec4(Q, 1.0);
             if (clip.w <= 0.0)
                 break;
@@ -446,15 +450,17 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             if (dz <= minDz || dz >= maxDz)
                 continue;
             vec3 dS = Ps - startW;
-            float along = dot(dS, l);
-            float perp = length(dS - l * along);
+            float along = dot(dS, dir);
+            float perp = length(dS - dir * along);
             if (along <= 0.2 || along >= len || perp >= thick)
                 continue;
-            float thickFade = smoothstep(maxDz, maxDz * 0.4, dz) * smoothstep(thick, thick * 0.4, perp);
-            float endFade = 1.0 - smoothstep(0.75, 1.0, t / len);
-            occ += thickFade * endFade;
+            // a thin far edge of the depth layer counts less: the surface seen
+            // there may be the floor behind the blocker, not the blocker
+            hit = max(hit, smoothstep(maxDz, maxDz * 0.4, dz) * smoothstep(thick, thick * 0.4, perp));
+            if (hit > 0.999)
+                break;
         }
-        return exp(-occ * 0.65);
+        return 1.0 - hit;
     }
 
     // Same weights as baker.sample_grid: trilinear * facing * visibility.
