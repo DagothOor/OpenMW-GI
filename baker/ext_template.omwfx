@@ -32,7 +32,7 @@ uniform_float uShadowSoftMin {
     max = 64.0;
     step = 1.0;
     static = true;
-    description = "Sun shadow edge softening: smallest radius (game units).";
+    description = "Sun shadow edge softening: smallest radius (game units) where the occluder is not seen on the screen. At the foot of an object seen on the screen the edge follows the real penumbra (sun size x distance to the object), limited only by the shadow map texels (see above).";
 }
 
 uniform_float uHorizonShadows {
@@ -1128,9 +1128,16 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
     // screen and only count if they lie on the same surface (close to the
     // plane of the point and facing the same way).  Rpen = half width of the
     // real penumbra (sun size * distance to the occluder).
-    float softSunShadow(vec3 P, vec3 N, float S, float rnd, float Rpen)
+    // near = the occluder was found in screen space (mask pass): Rpen is the
+    // real penumbra there, small at the foot of an object.  Then only the
+    // shadow map's texel size (uShadowSoft x distance, at least half a unit)
+    // limits how sharp the edge gets, not the fixed smallest radius, which
+    // made the foot of every shadow blurry.
+    float softSunShadow(vec3 P, vec3 N, float S, float rnd, float Rpen, bool near)
     {
-        float R = max(max(uShadowSoftMin, uShadowSoft * length(P - omw.eyePos.xyz)), Rpen);
+        float dist = length(P - omw.eyePos.xyz);
+        float R = near ? max(Rpen, max(0.5, uShadowSoft * dist))
+                       : max(max(uShadowSoftMin, uShadowSoft * dist), Rpen);
         if (R <= 0.0)
             return S;
         vec3 t1 = normalize(abs(N.z) < 0.9 ? cross(N, vec3(0.0, 0.0, 1.0)) : cross(N, vec3(1.0, 0.0, 0.0)));
@@ -1480,7 +1487,7 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
         else if (!nightOnly && cs > 0.0 && hFound > 0.5 && uHorizonShadows > 1.5)
         {
             Sphys = min(Sh, S);   // baked horizon and the engine's map joined, not replaced
-            float Ssoft = softSunShadow(P, N, S, rnd, max(Rpen, 0.0));   // not found: no widening
+            float Ssoft = softSunShadow(P, N, S, rnd, max(Rpen, 0.0), cm.w > 0.25);   // not found: no widening
             Sphys = min(Sphys, Ssoft);
             if (Sphys > 0.0)
                 Sphys = min(Sphys, cm.x);   // screen space shadow, filtered (mask pass)
@@ -1496,7 +1503,7 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
             // here with the same visibility (specShare, end of main), so a
             // shadow is equally dark on both sides.
             float wf = smoothstep(0.8 * uShadowDistance, 0.9 * uShadowDistance, length(P - omw.eyePos.xyz));
-            float Smap = wf < 1.0 ? softSunShadow(P, N, S, rnd, max(Rpen, 0.0)) : 1.0;   // Rpen not found: no widening
+            float Smap = wf < 1.0 ? softSunShadow(P, N, S, rnd, max(Rpen, 0.0), cm.w > 0.25) : 1.0;   // Rpen not found: no widening
             float Sfar = dvis;   // no horizon data here: the probes' sun visibility
             if (wf > 0.0 && uHorizonShadows > 0.5)
             {
