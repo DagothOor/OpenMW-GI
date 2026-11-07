@@ -193,6 +193,50 @@ def _z(s, enc, size=None):
 # every surface a carrier (its albedo x 0.25 linear) that the shader divides
 # out again (it is in L_eng): it is never seen.  sRGB 137 = 0.25 linear.
 CARRIER_AMBIENT = 137
+# Off since 07.11: the carrier gave no measured improvement (the sharp
+# lamp edges in Moonmoth came from the hard shadow test beyond 2 x radius)
+# and it scales any mismatch between L_eng and the core shaders' ambient
+# term.  With False the designer's ambient stays in the ESP; a rebuild
+# puts it back where the carrier was set (writer.update_ambient).
+USE_CARRIER = False
+
+
+def restore_ambient(path, colours, encoding="win1252"):
+    """Undoes patch_ambient: cells whose ambient is the carrier get their
+    designer colour back from colours {lower name: (r, g, b) 0..255}.
+    Returns the number of cells changed."""
+    enc = ENCODINGS.get(encoding, encoding)
+    with open(path, "rb") as f:
+        buf = bytearray(f.read())
+    c = CARRIER_AMBIENT
+    done = 0
+    i = 0
+    n = len(buf)
+    while i + 16 <= n:
+        tag = bytes(buf[i:i + 4])
+        size = struct.unpack_from("<I", buf, i + 4)[0]
+        if tag == b"CELL":
+            j = i + 16
+            end = j + size
+            name = None
+            ambi = None
+            while j + 8 <= end:
+                st = bytes(buf[j:j + 4])
+                ss = struct.unpack_from("<I", buf, j + 4)[0]
+                if st == b"NAME":
+                    name = _zstr(bytes(buf[j + 8:j + 8 + ss]), enc)
+                elif st == b"AMBI" and ss >= 16:
+                    ambi = j + 8
+                j += 8 + ss
+            if (name is not None and ambi is not None and tuple(buf[ambi:ambi + 3]) == (c, c, c)
+                    and name.lower() in colours):
+                buf[ambi:ambi + 3] = bytes(colours[name.lower()])
+                done += 1
+        i += 16 + size
+    if done:
+        with open(path, "wb") as f:
+            f.write(bytes(buf))
+    return done
 
 
 def patch_ambient(path, encoding="win1252"):
@@ -242,9 +286,11 @@ def write_plugin(path, masters, cells, lights, author, description, encoding="wi
         subs = []
         for st, sd in c["raw_header"]:
             if st == b"AMBI" and len(sd) >= 16:
-                # ambient = a fixed grey carrier (CARRIER_AMBIENT), sunlight 0
-                c = CARRIER_AMBIENT
-                sd = bytes([c, c, c, sd[3]]) + bytes([0, 0, 0, sd[7]]) + sd[8:]
+                # sunlight 0; ambient = the grey carrier if USE_CARRIER
+                if USE_CARRIER:
+                    c = CARRIER_AMBIENT
+                    sd = bytes([c, c, c]) + sd[3:]
+                sd = sd[0:4] + bytes([0, 0, 0, sd[7]]) + sd[8:]
             subs.append(_sub(st, sd))
         body_recs.append(_rec(b"CELL", b"".join(subs)))
     for r in lights:

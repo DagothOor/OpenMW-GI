@@ -145,8 +145,10 @@ def main():
     terrain = writer.terrain_info(args.out)   # terrain sun map (terrain_bake.py)
     if not args.dry_run:
         k = writer.update_ambient(args.out)
-        if k:
+        if k > 0:
             print(f"InteriorGI.esp: grey carrier ambient set for {k} cells (their own colours -> ambient.lua)")
+        elif k < 0:
+            print(f"InteriorGI.esp: designer ambient restored for {-k} cells")
     for p in sorted(glob.glob(os.path.join(sh_dir, "igi_*.omwfx"))):
         name = os.path.splitext(os.path.basename(p))[0]
         if name in ("igi_exposure", "igi_flicker", "igi_ext_sky") or name.endswith("_backup"):

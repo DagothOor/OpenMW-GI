@@ -410,6 +410,15 @@ def update_ambient(out_dir, encoding="win1252"):
     esp = os.path.join(out_dir, "InteriorGI.esp")
     if not os.path.exists(esp):
         return 0
+    if not tes3.USE_CARRIER:
+        # carrier off: put the designer colours back (from ambient.lua)
+        path = os.path.join(out_dir, "scripts", "interiorgi", "ambient.lua")
+        if not os.path.exists(path):
+            return 0
+        cols = {}
+        for m in re.finditer(r'\["(.*?)"\] = \{ ([\d.]+), ([\d.]+), ([\d.]+) \}', open(path, encoding="utf-8").read()):
+            cols[m.group(1)] = tuple(int(round(float(m.group(k)) * 255.0)) for k in (2, 3, 4))
+        return -tes3.restore_ambient(esp, cols, encoding)
     found = tes3.patch_ambient(esp, encoding)
     if not found:
         return 0
