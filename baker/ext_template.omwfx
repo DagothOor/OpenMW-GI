@@ -1398,6 +1398,7 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
         float sunVis = clamp(omw.sunVis, 0.0, 1.0);
         float day = smoothstep(-0.02, 0.05, l.z) * (omw.sunPos.z > 0.0 ? 1.0 : 0.0);
         float clearSky = smoothstep(0.45, 0.95, sunVis);
+        float hazeW = 0.0;   // 1 in fog, ash storm, blight, blizzard
         // Fog, ash storms, blight and blizzards scatter the sunlight that still
         // gets through: the sun is a wide glow, the shadows are soft, even when
         // the weather's sun visibility (sunVis) is high.  Both the shadow map
@@ -1409,6 +1410,7 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
             float h1 = (w1 == 2 || w1 == 6 || w1 == 7 || w1 == 9) ? 1.0 : 0.0;
             float haze = w1 >= 0 ? mix(h0, h1, clamp(omw.weatherTransition, 0.0, 1.0)) : h0;
             clearSky *= 1.0 - haze;
+            hazeW = haze;
         }
         // At night, omw.skyColor is near black while the night atmosphere ambient is in A.
         // Do NOT add sunEng into Asky (which made cs=0 grass blades 5x brighter than the
@@ -1435,6 +1437,14 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
             float tau = -mu * log(max(Tb, 1e-6));
             float Tg = 1.0 / (1.0 + 0.75 * (1.0 - 0.85) * tau);
             float rHaze = rClear * Tb / (1.0 + mu * rClear * max(Tg - Tb, 0.0));
+            // Fog, ash storms, blight and blizzards: the engine draws the
+            // medium as filling everything up to the fog distance in every
+            // direction, the sky too, so the path to the sun is many fog
+            // distances long and the direct beam is gone (exp(-3.9 L / V),
+            // L >> V): all sunlight arrives scattered, as sky light, and there
+            // are no sun shadows at all (the weather's sun visibility 0.25 is
+            // only how much of the sun disc the sky shows).
+            rHaze *= 1.0 - hazeW;
             vec3 sunDay = hue * dot(Asky, LW) * rHaze;
             sun = mix(sunEng, sunDay, day);
         }
