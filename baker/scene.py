@@ -334,13 +334,26 @@ class MeshCache:
             if np.linalg.norm(nrm) > 0:
                 nrm = nrm / np.linalg.norm(nrm)
             drift = min(abs(ctrl.speed) * max(ctrl.lifespan, 0.0) * 0.5, 128.0)
-            # size of the glowing volume: emitter box, path of the particles
-            # (they move 2*drift), sprite half size
+            # size of the glowing volume, as the radius of a sphere of the
+            # same shadow softness.  A flame is a column: across, the emitter
+            # box plus the glowing core of the sprite; along the flight
+            # (2 * drift) the drift plus the core.  The core: in the vanilla
+            # flame sprites (tx_firealpha01, tx_firealpha10) half the light
+            # lies within 0.34..0.49 of the quad's half size, so 0.45 * size,
+            # not the whole sprite.  Sphere radius = geometric mean of the
+            # two half sizes.  (The whole sprite plus the drift gave a
+            # candle 4.25 units = 6 cm and blurred every shadow of it.)
             ew = 0.5 * float(getattr(ctrl, "emitter_width", 0.0) or 0.0)
             eh = 0.5 * float(getattr(ctrl, "emitter_height", 0.0) or 0.0)
             ed = 0.5 * float(getattr(ctrl, "emitter_depth", 0.0) or 0.0)
+            core = 0.45 * size
+            across = math.sqrt(ew * ew + ed * ed) + core
+            along = math.sqrt(eh * eh + drift * drift) + core
+            shadow_r = math.sqrt(across * along)
+            # extent (whole sprite plus path) stays as it was: flames.py
+            # tells the kind and brightness of the fire by it
             extent = math.sqrt(ew * ew + eh * eh + ed * ed + drift * drift) + size
-            self._emitters.append(dict(pos=pos + nrm * drift, inten=I, extent=extent))
+            self._emitters.append(dict(pos=pos + nrm * drift, inten=I, extent=extent, shadow_r=shadow_r))
 
     def _shape(self, obj, m, props):
         d = obj.data
@@ -434,7 +447,7 @@ def _source_radius(shapes, emitters):
     soft shadows: the flame particles if there are any, else the glowing
     (emissive / glow mapped) shapes, else the whole mesh."""
     if emitters:
-        return max(e.get("extent", 0.0) for e in emitters)
+        return max(e.get("shadow_r", e.get("extent", 0.0)) for e in emitters)
     pts = [s["verts"] for s in shapes if s["glow"] >= 0 or float(np.max(s["emis"])) > 0.0]
     if not pts:
         pts = [s["verts"] for s in shapes]
