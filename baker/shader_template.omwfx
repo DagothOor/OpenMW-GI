@@ -372,16 +372,23 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         float db = max(sumB / nB, 1.0);
         // 2) penumbra
         float pen = clamp(size * (d - db) / (db * d), TEXEL_ANGLE, 0.35);
-        // 3) filtered test
+        // 3) filtered test.  8 taps over a penumbra of a few texels; a wide one
+        //    (a flame next to a wall: up to 0.35 rad = 14 texels) left 8 taps
+        //    far apart and the result noisy: up to 32 taps there, ~one per
+        //    2x2 texels of the disc
+        float span = pen / TEXEL_ANGLE;
+        int n = int(clamp(span * span * 0.8, 8.0, 32.0));
         float lit = 0.0;
-        for (int k = 0; k < 8; ++k)
+        for (int k = 0; k < 32; ++k)
         {
-            float r = sqrt((float(k) + 0.5) / 8.0) * pen;
+            if (k >= n)
+                break;
+            float r = sqrt((float(k) + 0.5) / float(n)) * pen;
             float a = float(k) * GOLDEN + rot * 1.37;
             vec3 dir = normalize(v + (t1 * cos(a) + t2 * sin(a)) * r);
             lit += shadowDepthPCF(dir, tile, ch, dt);
         }
-        return lit / 8.0;
+        return lit / float(n);
     }
 
     // cheaper version for lamps whose light here is weak: one bilinear
@@ -674,6 +681,11 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         vec3 h3 = fract(pq * 0.1031);
         h3 += dot(h3, h3.zyx + 31.32);
         float rnd = fract((h3.x + h3.y) * h3.z);
+        // the lamps' soft shadows: the same kind of noise on cells of half a
+        // unit (2-unit cells showed as blocks on wide penumbrae, Moonmoth fort)
+        vec3 h4 = fract(floor(P * 2.0) * 0.1031);
+        h4 += dot(h4, h4.zyx + 31.32);
+        float rndL = fract((h4.x + h4.y) * h4.z);
         int count = omw_GetPointLightCount();
         for (int i = 0; i < count; ++i)
         {
@@ -721,7 +733,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                     * (m * cs / max(d * d, 1.0));
             if (d < 2.0 * r)
             {
-                dl *= min(cm.y, lampVisibility(float(k), LAMP_COL[k].w, lp, P, N, rnd));   // one mask: min, not product; cm.y = filtered screen space shadow (mask pass)
+                dl *= min(cm.y, lampVisibility(float(k), LAMP_COL[k].w, lp, P, N, rndL));   // one mask: min, not product; cm.y = filtered screen space shadow (mask pass)
             }
             else
                 dl *= lampVisibilityHard(float(k), lp, P, N);
