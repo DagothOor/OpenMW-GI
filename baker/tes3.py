@@ -184,6 +184,17 @@ def _z(s, enc, size=None):
     return b[:size - 1].ljust(size, b"\0")
 
 
+# Ambient of the baked interiors in the engine's frame.  The cell shader
+# replaces the engine's light by the baked one (frame x E / L_eng, at most 16
+# times brighter: the frame is 8 bit).  With the designer's dim ambient the
+# frame held next to nothing beyond the engine lamps' radius (the engine's
+# light ends at 2 x radius), so the baked light could not show there: a
+# bright disc under every torch, black corners.  A fixed grey ambient gives
+# every surface a carrier (its albedo x 0.25 linear) that the shader divides
+# out again (it is in L_eng): it is never seen.  sRGB 137 = 0.25 linear.
+CARRIER_AMBIENT = 137
+
+
 def write_plugin(path, masters, cells, lights, author, description, encoding="win1252"):
     """masters: [(name, size)]; cells: cell dicts (header replaced, sunlight 0);
     lights: light dicts with 'raw' and new 'flag_bits'."""
@@ -193,7 +204,9 @@ def write_plugin(path, masters, cells, lights, author, description, encoding="wi
         subs = []
         for st, sd in c["raw_header"]:
             if st == b"AMBI" and len(sd) >= 16:
-                sd = sd[0:4] + bytes([0, 0, 0, sd[7]]) + sd[8:]
+                # ambient = a fixed grey carrier (CARRIER_AMBIENT), sunlight 0
+                c = CARRIER_AMBIENT
+                sd = bytes([c, c, c, sd[3]]) + bytes([0, 0, 0, sd[7]]) + sd[8:]
             subs.append(_sub(st, sd))
         body_recs.append(_rec(b"CELL", b"".join(subs)))
     for r in lights:

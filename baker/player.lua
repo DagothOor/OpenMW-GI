@@ -10,6 +10,11 @@ local async = require('openmw.async')
 local I = require('openmw.interfaces')
 local cells = require('scripts.interiorgi.cells')
 local flickerTypes = require('scripts.interiorgi.flicker')
+-- designer's ambient colour per baked cell (InteriorGI.esp sets a grey carrier)
+local okAmb, cellAmbient = pcall(require, 'scripts.interiorgi.ambient')
+if not okAmb or type(cellAmbient) ~= 'table' then
+    cellAmbient = {}
+end
 -- baked exterior regions: { shader, x0, y0, x1, y1 } (may be missing)
 local okCells, extcells = pcall(require, 'scripts.interiorgi.extcells')
 if not okCells or type(extcells) ~= 'table' then
@@ -324,6 +329,10 @@ local function switchTo(key)
     end
     if cells[key] then
         shader:setFloat('uExposure', EXPOSURE_EV)
+        local a = cellAmbient[key]
+        if a then
+            pcall(shader.setVector3, shader, 'uCellAmbient', util.vector3(a[1], a[2], a[3]))
+        end
     end
     shader:setFloat('uFlicker', FLICKER)
     current = shader

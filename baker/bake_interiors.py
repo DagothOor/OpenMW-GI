@@ -122,7 +122,7 @@ def main():
         print(f"  done in {time.time() - t0:.1f}s, total {el / 60:.0f} min, "
               f"left about {el / (n + 1) * (len(cells) - n - 1) / 60:.0f} min", flush=True)
 
-    full = writer.write_lua(args.out, mapping, game.records)
+    full = writer.write_lua(args.out, mapping, game.records, cells=game.interior_cells())
     # the ESP covers every baked cell, of this run and of earlier ones
     baked_cells = [c for c in game.interior_cells() if c["name"].lower() in full]
     masters = []

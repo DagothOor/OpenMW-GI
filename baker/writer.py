@@ -380,10 +380,34 @@ def write_cells(out_dir, mapping):
     return reg
 
 
-def write_lua(out_dir, mapping, records=None):
+def write_ambient(out_dir, full, cells):
+    """scripts/interiorgi/ambient.lua: the designer's ambient colour (sRGB
+    0..1) of every baked interior, by lower case cell name.  InteriorGI.esp
+    replaces it in the game by a grey carrier (tes3.CARRIER_AMBIENT); the
+    cell shader still needs it for uLampHue."""
+    sdir = os.path.join(out_dir, "scripts", "interiorgi")
+    os.makedirs(sdir, exist_ok=True)
+    out = ["-- generated: cell name (lower case) -> designer's ambient colour, sRGB 0..1", "return {"]
+    for c in sorted(cells or [], key=lambda c: c["name"].lower()):
+        key = c["name"].lower()
+        if key not in full:
+            continue
+        a = (c.get("atmosphere_data") or {}).get("ambient_color")
+        if not a:
+            continue
+        k = key.replace("\\", "\\\\").replace('"', '\\"')
+        out.append(f'    ["{k}"] = {{ {a[0] / 255:.4f}, {a[1] / 255:.4f}, {a[2] / 255:.4f} }},')
+    out.append("}")
+    with open(os.path.join(sdir, "ambient.lua"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out) + "\n")
+
+
+def write_lua(out_dir, mapping, records=None, cells=None):
     sdir = os.path.join(out_dir, "scripts", "interiorgi")
     os.makedirs(sdir, exist_ok=True)
     full = write_cells(out_dir, mapping)
+    if cells is not None:
+        write_ambient(out_dir, full, cells)
     # light record id -> flicker type, from the records before InteriorGI.esp
     # removes the flags (the script needs it to find flickering lights)
     fl = ["-- generated: light record id (lower case) -> flicker type", "-- 1 flicker, 2 slow flicker, 3 pulse, 4 slow pulse", "return {"]
