@@ -102,6 +102,8 @@ fragment cmask(target=@CMRT@, rt1=@RT@) {
     void main()
     {
         omw_FragColor = vec4(1.0);
+        if (abs(uProfile - 3.0) < 0.5 || uProfile > 5.5)
+            return;   // measurement: without the screen shadow masks
         if (omw_GetDepth(omw_TexCoord) >= 0.999999)
             return;
         vec3 N = omw_GetNormalsWorldSpace(omw_TexCoord);
@@ -826,6 +828,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         if (dot(N, N) < 0.04)  // |N| = 0.5..1 carries the sun shadow (core shaders)
             return;
         N = normalize(N);
+        if (uProfile > 5.5)
+            return;   // measurement: the frame passed through
         vec3 P = omw_GetWorldPosFromUV(uv);
         vec2 cm = cmaskFiltered(uv);   // x: lights not baked, y: baked lamps (screen space shadows)
         vec4 gi = giFiltered(uv);      // near field: rgb light, a occlusion
@@ -838,7 +842,12 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         vec3 eInd, lExt;
         float S;
         float aoBake;
-        sampleProbes(P, N, eInd, S, lExt, aoBake);
+        if (abs(uProfile - 2.0) < 0.5)
+        {   // measurement: without the probes
+            eInd = vec3(0.0); lExt = vec3(0.0); S = 1.0; aoBake = 1.0;
+        }
+        else
+            sampleProbes(P, N, eInd, S, lExt, aoBake);
         // Lamp colours away from the lamps (uLampHue): the light of the baked
         // lamps together (their summed colour) is the colour of the bounced
         // light; the bounce is moved from it towards the ambient's hue channel
@@ -883,7 +892,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         vec3 h3 = fract(pq * 0.1031);
         h3 += dot(h3, h3.zyx + 31.32);
         float rnd = fract((h3.x + h3.y) * h3.z);
-        int count = omw_GetPointLightCount();
+        int count = abs(uProfile - 5.0) < 0.5 ? 0 : omw_GetPointLightCount();   // 5: measurement
+        bool noLamps = abs(uProfile - 1.0) < 0.5;                               // 1: measurement
         for (int i = 0; i < count; ++i)
         {
             vec3 lp = omw_GetPointLightWorldPos(i);
@@ -927,6 +937,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         float wLamps = 0.0;
         for (int k = 0; k < NLAMP; ++k)
         {
+            if (noLamps)
+                break;
             vec3 lvw = LAMP_POS[k].xyz - P;
             float dw2 = dot(lvw, lvw);
             float csw = dot(N, lvw) * inversesqrt(max(dw2, 1e-6));
@@ -940,6 +952,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
 #endif
         for (int k = 0; k < NLAMP; ++k)
         {
+            if (noLamps)
+                break;
             vec3 lp = LAMP_POS[k].xyz;
             float r = LAMP_POS[k].w;
             vec3 lv = lp - P;

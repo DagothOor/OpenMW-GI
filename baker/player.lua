@@ -77,6 +77,10 @@ I.Settings.registerGroup {
           description = 'splitDescription',
           argument = { l10n = 'InteriorGI', items = {
               'splitOff', 'splitNear', 'splitGI', 'splitAO', 'splitBake', 'splitDirect', 'splitEngine', 'splitLut' } } },
+        { key = 'profile', renderer = 'select', default = 'profOff', name = 'profileName',
+          description = 'profileDescription',
+          argument = { l10n = 'InteriorGI', items = {
+              'profOff', 'profLamps', 'profProbes', 'profMask', 'profSsgi', 'profEngine', 'profPass' } } },
         { key = 'debugMode', renderer = 'select', default = 'dbgOff', name = 'debugViewName',
           description = 'debugViewDescription',
           argument = { l10n = 'InteriorGI', items = {
@@ -106,6 +110,12 @@ end
 -- split screen: list item -> uSplit of the cell shaders (7 = colour grade, igi_exposure)
 local SPLIT = { splitOff = 0, splitNear = 1, splitGI = 2, splitAO = 3, splitBake = 4, splitDirect = 5,
     splitEngine = 6, splitLut = 7 }
+-- measurement: list item -> uProfile (a part of the shader switched off)
+local PROFILE = { profOff = 0, profLamps = 1, profProbes = 2, profMask = 3, profSsgi = 4, profEngine = 5, profPass = 6 }
+local function profileValue()
+    return PROFILE[settings:get('profile') or 'profOff'] or 0
+end
+
 local function splitValue()
     return SPLIT[settings:get('split') or 'splitOff'] or 0
 end
@@ -318,6 +328,7 @@ local function applySettings()
         pcall(current.setFloat, current, 'uAoSteps', aoQuality()[2])
         pcall(current.setFloat, current, 'uReadout', settings:get('readout') and 1 or 0)
         pcall(current.setFloat, current, 'uSplit', splitValue())
+        pcall(current.setFloat, current, 'uProfile', profileValue())
     else
         pcall(current.setFloat, current, 'uContactLength', settings:get('contactLamps') or 256)
         pcall(current.setFloat, current, 'uContactThickness', 12)
@@ -328,6 +339,7 @@ local function applySettings()
         pcall(current.setFloat, current, 'uAoSteps', aoQuality()[2])
         pcall(current.setFloat, current, 'uReadout', settings:get('readout') and 1 or 0)
         pcall(current.setFloat, current, 'uSplit', splitValue())
+        pcall(current.setFloat, current, 'uProfile', profileValue())
     end
 end
 settings:subscribe(async:callback(function() applySettings() end))
