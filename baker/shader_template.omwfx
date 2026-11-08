@@ -1114,7 +1114,11 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             }
             else if (uDebug < 2.5)
             {   // 2: visibility of lamp 0 - white lit, black shadowed
+#if IGI_DEEP
+                dbg = deepVisibility(0.0, LAMP_POS[0].xyz, P, N);
+#else
                 dbg = lampVisibility(0.0, LAMP_COL[0].w, LAMP_POS[0].xyz, P, N, rnd);
+#endif
                 dbgC = vec3(dbg);
             }
             else if (uDebug < 3.5)
