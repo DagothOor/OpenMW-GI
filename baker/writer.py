@@ -72,6 +72,34 @@ def write_dds_2d_rgba16f(path, img):
         f.write(header + pixfmt + caps + np.ascontiguousarray(img.astype(np.float16)).tobytes())
 
 
+def write_dds_2d_rgba8(path, img):
+    """img: uint8 array (H, W, 4) RGBA, written as A8R8G8B8 (uncompressed)."""
+    H, W, C = img.shape
+    assert C == 4
+    DDSD = 0x1 | 0x2 | 0x4 | 0x1000 | 0x8
+    header = struct.pack("<4sIIIIIII11I", b"DDS ", 124, DDSD, H, W, W * 4, 0, 1, *([0] * 11))
+    pixfmt = struct.pack("<IIIIIIII", 32, 0x41, 0, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000)
+    caps = struct.pack("<IIIII", 0x1000, 0, 0, 0, 0)
+    bgra = np.ascontiguousarray(img[..., [2, 1, 0, 3]].astype(np.uint8))
+    with open(path, "wb") as f:
+        f.write(header + pixfmt + caps + bgra.tobytes())
+
+
+def pack_deep_maps(maps, cols):
+    """(n, R, R, 4) flame visibility at the 4 depths (baker.deep_maps) ->
+    RGBA8 atlas, one lamp per tile, cols tiles per row (as the depth atlas,
+    whose tile i holds lamps 4i..4i+3: deep tile of lamp s = s)."""
+    n = maps.shape[0]
+    R = maps.shape[1] if n else 1
+    cols = max(min(n, 16), 1)
+    rows = max((n + cols - 1) // cols, 1)
+    img = np.full((rows * R, cols * R, 4), 255, np.uint8)
+    for s in range(n):
+        tx, ty = s % cols, s // cols
+        img[ty * R:(ty + 1) * R, tx * R:(tx + 1) * R] = np.clip(np.round(maps[s] * 255.0), 0, 255).astype(np.uint8)
+    return img, cols
+
+
 def pack_shadow_maps(maps):
     """(n, R, R) -> atlas (rows*R, cols*R, 4): four lamps per tile (channels)."""
     n = maps.shape[0]
@@ -269,8 +297,8 @@ def set_share(text):
     """#define IGI_SHARE / IGI_AO 1 when the shader has the igiShare / igiAO
     sampler (bakes since 07.11.2026: per-lamp share of the bounced light,
     baked ambient occlusion; older bakes: 0)"""
-    for define, smp in (("IGI_SHARE", "igiShare"), ("IGI_AO", "igiAO")):
-        on = re.search(r"^sampler_3d " + smp + r" \{", text, re.M) is not None
+    for define, smp in (("IGI_SHARE", "igiShare"), ("IGI_AO", "igiAO"), ("IGI_DEEP", "igiDeep")):
+        on = re.search(r"^sampler_[23]d " + smp + r" \{", text, re.M) is not None
         # every copy (the main pass and the mask pass)
         text = re.sub(r"^(\s*)#define " + define + r" \d+", r"\g<1>#define " + define + " " + ("1" if on else "0"),
                       text, flags=re.M)
@@ -310,6 +338,16 @@ def write_cell(out_dir, cell_name, res, lights=(), light_int=None):
         f"    source = \"textures/interiorgi/{name}_shadow.dds\";\n"
         f"    min_filter = nearest;\n    mag_filter = nearest;\n"
         f"    wrap_s = clamp_to_edge;\n    wrap_t = clamp_to_edge;\n}}\n")
+    dmaps = res.get("deep_maps")
+    deep_cols = 1
+    if dmaps is not None and len(dmaps):
+        dimg, deep_cols = pack_deep_maps(dmaps, scols)
+        write_dds_2d_rgba8(os.path.join(tex_dir, f"{name}_deep.dds"), dimg)
+        samplers.append(
+            f"sampler_2d igiDeep {{\n"
+            f"    source = \"textures/interiorgi/{name}_deep.dds\";\n"
+            f"    min_filter = nearest;\n    mag_filter = nearest;\n"
+            f"    wrap_s = clamp_to_edge;\n    wrap_t = clamp_to_edge;\n}}\n")
     o = res["origin"]
     vec = lambda a: f"vec3({float(a[0]):.4f}, {float(a[1]):.4f}, {float(a[2]):.4f})"  # noqa: E731
     text = expand_ext(SHADER_TEMPLATE, "RT_" + name + "_cm").replace("@FLICKPASS@", FLICKER_PASS)
@@ -338,6 +376,7 @@ def write_cell(out_dir, cell_name, res, lights=(), light_int=None):
     text = text.replace("@NLAMP@", str(len(lp)))
     text = text.replace("@LAMP_POS@", ",\n        ".join(lp)).replace("@LAMP_COL@", ",\n        ".join(lc))
     text = text.replace("@SH_RES@", f"{float(sres):.1f}").replace("@SH_COLS@", f"{float(scols):.1f}")
+    text = text.replace("@DEEP_COLS@", f"{float(deep_cols):.1f}")
     text = text.replace("@SH_ATLAS@", f"vec2({float(simg.shape[1]):.1f}, {float(simg.shape[0]):.1f})")
     text = text.replace("@RT@", "RT_" + name)
     text = set_share(text)
@@ -365,7 +404,8 @@ def is_current(shader_path):
             s = f.read()
     except OSError:
         return False
-    return f'version = "{MODEL_VERSION}";' in s and "sampler_3d igiShare {" in s and "sampler_3d igiAO {" in s
+    return f'version = "{MODEL_VERSION}";' in s and "sampler_3d igiShare {" in s and "sampler_3d igiAO {" in s \
+        and ("sampler_2d igiDeep {" in s or "const int NLAMP = 0;" in s)
 
 
 def write_cells(out_dir, mapping):

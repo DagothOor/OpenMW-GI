@@ -81,6 +81,9 @@ def rebuild_interior(s):
     for k in ("ORIGIN", "SPACING", "DIMS", "BDIMS", "ADIMS", "BRICK", "NLAMP", "LAMP_POS", "LAMP_COL",
               "SH_RES", "SH_COLS", "SH_ATLAS", "NFLICK", "FLICK", "LSIZE"):
         t = t.replace("@" + k + "@", v[k])
+    # columns of the deep shadow atlas (bakes before it: no igiDeep, 1)
+    dc = re.search(r"const float DEEP_COLS = ([0-9.]+);", s)
+    t = t.replace("@DEEP_COLS@", dc.group(1) if dc else "1.0")
     t = t.replace("@RT@", v["RT"])
     t = writer.set_share(t)
     return t, []

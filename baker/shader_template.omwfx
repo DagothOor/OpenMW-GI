@@ -146,6 +146,15 @@ fragment cmask(target=@CMRT@, rt1=@RT@) {
             if (cs <= 0.0 || d >= 2.0 * r)
                 continue;
             float li = dot(LAMP_COL[k].rgb, LWm) * cs / max(d * d, 1.0);
+#if IGI_DEEP
+            // the baked flame visibility first: where the lamp is fully
+            // shadowed by static geometry the screen ray is not needed;
+            // elsewhere the lamp counts with the light it really gives
+            float vb = deepVisibility(float(k), lp, P, N);
+            if (vb < 0.02)
+                continue;
+            li *= vb;
+#endif
             t1 += li;
             c1 += li * contactShadow(P, N, l, min(uContactLength, d - max(3.0 * LAMP_COL[k].w, 12.0)), rot, jit, IGI_LAMP_THICK, (LAMP_COL[k].w > 0.0 ? LAMP_COL[k].w : IGI_LAMP_SIZE) / max(d, 1.0));
         }
@@ -178,6 +187,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
     #define IGI_SHARE 0
     // 1 = baked ambient occlusion per probe (igiAO, baker.probe_ao)
     #define IGI_AO 0
+    // 1 = deep shadow maps of the flames (igiDeep, baker.deep_maps)
+    #define IGI_DEEP 0
 
     const vec3 GRID_ORIGIN = @ORIGIN@;
     const float GRID_SPACING = @SPACING@;
@@ -515,6 +526,58 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         }
         return 0.25 * lit;
     }
+
+#if IGI_DEEP
+    // Deep shadow maps (baker.deep_maps): per direction of the lamp's map
+    // the share of the flame seen on the first surface and at 3 points
+    // behind it (u = 1 - d_surface / d = 0.05, 0.4, 0.9) (RGBA8, one lamp per tile, DEEP_COLS tiles per row).
+    // The baked penumbra is read, not searched: bilinear over the 4 nearest
+    // directions, each interpolated at this point's distance.
+    const float DEEP_COLS = @DEEP_COLS@;
+    const vec2 DEEP_ATLAS = vec2(DEEP_COLS, max(ceil(float(NLAMP) / DEEP_COLS), 1.0)) * SH_RES;
+
+    // m = distance of the point / distance of the first surface in this
+    // direction (with the shadow map's bias): up to 1 the point is that
+    // surface (x); beyond, it is hidden behind it: y, z, w at u = 1 - 1/m =
+    // 0.05, 0.4, 0.9 (a penumbra's angular width grows linearly in u).
+    float deepAt(vec4 vk, float m)
+    {
+        if (m <= 1.0)
+            return vk.x;
+        float u = 1.0 - 1.0 / m;
+        if (u <= 0.05)
+            return vk.y;
+        if (u <= 0.4)
+            return mix(vk.y, vk.z, (u - 0.05) / 0.35);
+        return mix(vk.z, vk.w, clamp((u - 0.4) / 0.5, 0.0, 1.0));
+    }
+
+    float deepVisibility(float slot, vec3 lp, vec3 P, vec3 N)
+    {
+        vec4 sl = shadowLookup(lp, P, N);
+        vec3 v = sl.xyz;
+        float dt = sl.w;
+        float ti = floor(slot / 4.0 + 0.001);
+        float ch = slot - ti * 4.0;
+        vec2 tile = vec2(ti - floor(ti / SH_COLS) * SH_COLS, floor(ti / SH_COLS));
+        vec2 dtile = vec2(slot - floor(slot / DEEP_COLS) * DEEP_COLS, floor(slot / DEEP_COLS));
+        vec2 o = v.xy / (abs(v.x) + abs(v.y) + abs(v.z));
+        if (v.z < 0.0)
+            o = (1.0 - abs(o.yx)) * vec2(o.x >= 0.0 ? 1.0 : -1.0, o.y >= 0.0 ? 1.0 : -1.0);
+        vec2 q = (o * 0.5 + 0.5) * SH_RES - 0.5;
+        vec2 b = floor(q);
+        vec2 f = q - b;
+        float c[4];
+        for (int j = 0; j < 4; ++j)
+        {
+            vec2 tc = clamp(b + vec2(float(j - (j / 2) * 2), float(j / 2)), vec2(0.0), vec2(SH_RES - 1.0));
+            float Dq = shadowTexel(tile, ch, tc);
+            vec4 vk = omw_Texture2D(igiDeep, (dtile * SH_RES + tc + 0.5) / DEEP_ATLAS);
+            c[j] = deepAt(vk, dt / max(Dq, 1e-3));
+        }
+        return mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y);
+    }
+#endif
 
     // cheaper version for lamps whose light here is weak: one bilinear
     // comparison (4 texels) instead of a nearest lookup (blocky edges)
@@ -872,6 +935,15 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                 mDbg = m;
             vec3 dl = towardsHue(LAMP_COL[k].rgb, hueAmb, hueK * (1.0 - exp(-d / max(uLampHueRadius * r, 1.0))))
                     * (m / max(d * d, 1.0));
+#if IGI_DEEP
+            {
+                // baked flame visibility at any distance (deep shadow map);
+                // within 2 radii the screen space shadow refines it (NPCs,
+                // carried things, the foot of a shadow): one mask, min
+                float vb = deepVisibility(float(k), lp, P, N);
+                dl *= d < 2.0 * r ? min(cm.y, vb) : vb;
+            }
+#else
             if (d < 2.0 * r)
             {
                 dl *= min(cm.y, lampVisibility(float(k), LAMP_COL[k].w, lp, P, N, rnd));   // one mask: min, not product; cm.y = filtered screen space shadow (mask pass)
@@ -886,6 +958,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             }
             else
                 dl *= lampVisibilityPCF(float(k), lp, P, N, rnd);
+#endif
             dMap += dl * cs;
             dirC += dl * 0.5;
         }

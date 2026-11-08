@@ -668,6 +668,103 @@ def shadow_maps(lpos, lidx, R, verts, tris, uv, col, tmat, mat_tex, mat_flags, m
 
 
 # --------------------------------------------------------------------------
+# deep shadow maps (Lokovic & Veach 2000) of the flames: per direction of a
+# lamp's octahedral map, the share of the flame seen from points along it,
+# at DEEP_M x the distance of the first surface (1 = that surface itself,
+# lit side; beyond = surfaces hidden behind it).  The share is traced: rays
+# to DEEP_NS points of the flame's sphere (the lamp's own mesh ignored), so
+# penumbrae are exact for any occluders, not estimated per pixel (PCSS).
+# Only directions near a depth edge are traced: elsewhere the surface is
+# fully lit (1) and what lies behind it fully shadowed (0).
+# --------------------------------------------------------------------------
+# [0]: the surface itself; [1:]: points behind it at u = 1 - d_surface / d
+# = 0.05, 0.4, 0.9 (the angular width of a penumbra grows linearly in u)
+DEEP_M = (1.0, 1.0 / 0.95, 1.0 / 0.6, 10.0)
+DEEP_NS = 48
+DEEP_KMAX = 24     # widest penumbra searched, texels
+
+
+@njit(cache=True)
+def _flame_pt(s, ns, size):
+    # stratified point of a sphere of radius size (golden ratio sequences)
+    u1 = ((s + 0.5) / ns)
+    u2 = (s * 0.6180339887) % 1.0
+    u3 = (s * 0.7548776662 + 0.25) % 1.0
+    zz = 2.0 * u1 - 1.0
+    ph = 6.2831853 * u2
+    rr = math.sqrt(max(1.0 - zz * zz, 0.0))
+    rad = size * u3 ** (1.0 / 3.0)
+    return rr * math.cos(ph) * rad, rr * math.sin(ph) * rad, zz * rad
+
+
+@njit(parallel=True, cache=True)
+def deep_maps(lpos, lidx, lsize, smaps, R, verts, tris, uv, col, tmat, mat_tex, mat_flags, mat_thr, atlas,
+              bmin, bmax, ba, bb, order, town):
+    n = lidx.shape[0]
+    nm = len(DEEP_M)
+    out = np.zeros((n, R, R, nm), np.float32)
+    tex = math.pi / R
+    for job in prange(n * R):
+        s = job // R
+        tv = job % R
+        li = lidx[s]
+        ox, oy, oz = lpos[li, 0], lpos[li, 1], lpos[li, 2]
+        size = lsize[li]
+        D = smaps[s]
+        for tu in range(R):
+            d0 = D[tv, tu]
+            if d0 >= SH_MAX:
+                for j in range(nm):
+                    out[s, tv, tu, j] = 1.0
+                continue
+            # Any depth edge whose penumbra can reach this direction?  Seen
+            # from the lamp, an edge at distance De shades directions up to
+            # size / De away (the flame's angular radius from the edge), so
+            # an edge close to the flame reaches far.
+            K = DEEP_KMAX
+            edge = False
+            for dv in range(-K, K + 1):
+                yv = tv + dv
+                if yv < 0 or yv >= R:
+                    continue
+                for du in range(-K, K + 1):
+                    xu = tu + du
+                    if xu < 0 or xu >= R or du * du + dv * dv > K * K:
+                        continue
+                    dq = D[yv, xu]
+                    if abs(dq - d0) <= 0.1 * d0:
+                        continue
+                    reach = size / max(min(dq, d0), 1.0) / tex + 2.0
+                    if du * du + dv * dv <= reach * reach:
+                        edge = True
+                        break
+                if edge:
+                    break
+            if not edge:
+                out[s, tv, tu, 0] = 1.0
+                continue
+            dx, dy, dz = oct_dir_res(tu, tv, R)
+            for j in range(nm):
+                dist = d0 - 1.0 if j == 0 else d0 * DEEP_M[j]
+                px = ox + dx * dist; py = oy + dy * dist; pz = oz + dz * dist
+                vis = 0
+                for k in range(DEEP_NS):
+                    fx, fy, fz = _flame_pt(k, DEEP_NS, size)
+                    qx = ox + fx - px; qy = oy + fy - py; qz = oz + fz - pz
+                    dq = math.sqrt(qx * qx + qy * qy + qz * qz)
+                    if dq < 1e-3:
+                        vis += 1
+                        continue
+                    t, tri, bu, bv = intersect(px, py, pz, qx / dq, qy / dq, qz / dq, dq - 0.5, True,
+                                               verts, tris, uv, col, tmat, mat_tex, mat_flags, mat_thr, atlas,
+                                               bmin, bmax, ba, bb, order, job * 977 + tu * 31 + j * 7 + k, town, li)
+                    if tri < 0:
+                        vis += 1
+                out[s, tv, tu, j] = vis / DEEP_NS
+    return out
+
+
+# --------------------------------------------------------------------------
 # driver
 # --------------------------------------------------------------------------
 SHARE_N = 4        # lamps per probe whose share of the bounced light is stored
@@ -768,6 +865,13 @@ def bake(sc, spacing=64.0, nrays=192, bounces=4, cutoff=2e-4, margin=0.25, albed
                         sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"], sc["town"]) \
         if len(lidx) else np.zeros((0, SH_RES, SH_RES), np.float32)
     log(f"  {len(lidx)} lamp shadow maps ({time.time() - t0:.1f}s)")
+    t0 = time.time()
+    lsize = np.array([max(float(L.get("size") or 4.0), 0.5) for L in sc["lights"]], np.float64)
+    dmaps = deep_maps(lpos, lidx, lsize, smaps, SH_RES, sc["verts"], sc["tris"], sc["uv"], sc["col"], sc["tmat"],
+                      sc["mat_tex"], sc["mat_flags"], sc["mat_thr"], sc["atlas"],
+                      sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"], sc["town"]) \
+        if len(lidx) else np.zeros((0, SH_RES, SH_RES, len(DEEP_M)), np.float32)
+    log(f"  deep shadow maps of the flames ({time.time() - t0:.1f}s)")
     # probes that got data by dilation (inside walls next to valid ones):
     # used by the shader only where no valid probe is around
     filled = valid.astype(bool)
@@ -780,5 +884,5 @@ def bake(sc, spacing=64.0, nrays=192, bounces=4, cutoff=2e-4, margin=0.25, albed
     return dict(origin=origin, spacing=float(spacing), dims=dims, eind=eout, ebounce=coef, filled=filled,
                 share=scatter(pack_share(share), (4,)),
                 ao=dilate(scatter(probe_ao(ids, nrays, ht, AO_RADIUS), (4,)), valid),
-                shadow_maps=smaps, shadow_lights=lidx,
+                shadow_maps=smaps, deep_maps=dmaps, shadow_lights=lidx,
                 shadow=shadow, leng=leng, valid=valid, vis=vis)
