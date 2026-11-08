@@ -380,7 +380,9 @@ def write_cell(out_dir, cell_name, res, lights=(), light_int=None):
     text = text.replace("@SH_ATLAS@", f"vec2({float(simg.shape[1]):.1f}, {float(simg.shape[0]):.1f})")
     text = text.replace("@RT@", "RT_" + name)
     text = set_share(text)
-    text = set_terrain(text, terrain_info(out_dir))
+    # interiors have no sun: no terrain sun map (the sampler made every
+    # interior shader load the island-wide map)
+    text = set_terrain(text, None)
     print(f"  stored {info['kept']} bricks, atlas {tuple(info['atlas'])}")
     with open(os.path.join(sh_dir, name + ".omwfx"), "w", encoding="utf-8", newline="\n") as f:
         f.write(text)

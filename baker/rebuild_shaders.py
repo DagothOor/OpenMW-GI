@@ -86,6 +86,7 @@ def rebuild_interior(s):
     t = t.replace("@DEEP_COLS@", dc.group(1) if dc else "1.0")
     t = t.replace("@RT@", v["RT"])
     t = writer.set_share(t)
+    t = writer.set_terrain(t, None)   # interiors: no terrain sun map
     return t, []
 
 
