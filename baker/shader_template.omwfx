@@ -30,10 +30,10 @@ uniform_float uContactThickness {
 uniform_float uDebug {
     default = 0.0;
     min = 0.0;
-    max = 14.0;
+    max = 15.0;
     step = 1.0;
     static = false;
-    description = "Diagnostic view, set from the game (Options, Scripts, InteriorGI, list with names). 0 normal, 1 baked lamp light with shadows, 2 visibility of lamp 0, 3 brightness of lamp 0, 4 factor on the engine light (+-2 EV), 5 baked bounce, 6 shadow map depth of lamp 0, 7 baked direct share, 8 lights not known at bake time, 9 engine light only, 10 indirect light only, 11 near field occlusion, 12 near field light, 13 shares of the light (red direct, green baked indirect, blue screen GI).";
+    description = "Diagnostic view, set from the game (Options, Scripts, InteriorGI, list with names). 15 all the light on plain grey surfaces (albedo 0.5) with the geometric normals (no normal maps), to compare with a path-traced reference. 0 normal, 1 baked lamp light with shadows, 2 visibility of lamp 0, 3 brightness of lamp 0, 4 factor on the engine light (+-2 EV), 5 baked bounce, 6 shadow map depth of lamp 0, 7 baked direct share, 8 lights not known at bake time, 9 engine light only, 10 indirect light only, 11 near field occlusion, 12 near field light, 13 shares of the light (red direct, green baked indirect, blue screen GI).";
 }
 
 uniform_vec3 uCellAmbient {
@@ -831,6 +831,21 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         if (uProfile > 5.5)
             return;   // measurement: the frame passed through
         vec3 P = omw_GetWorldPosFromUV(uv);
+        if (uDebug > 14.5)
+        {
+            // 15 (grey surfaces): the geometric normal from the depth, not the
+            // normal-mapped one; of the two neighbours per axis the nearer in
+            // depth, so silhouettes do not bend it
+            vec2 px = omw.rcpResolution;
+            vec3 pxp = omw_GetWorldPosFromUV(uv + vec2(px.x, 0.0)) - P;
+            vec3 pxm = P - omw_GetWorldPosFromUV(uv - vec2(px.x, 0.0));
+            vec3 pyp = omw_GetWorldPosFromUV(uv + vec2(0.0, px.y)) - P;
+            vec3 pym = P - omw_GetWorldPosFromUV(uv - vec2(0.0, px.y));
+            vec3 gx = dot(pxp, pxp) < dot(pxm, pxm) ? pxp : pxm;
+            vec3 gy = dot(pyp, pyp) < dot(pym, pym) ? pyp : pym;
+            vec3 Ng = normalize(cross(gx, gy));
+            N = dot(Ng, N) < 0.0 ? -Ng : Ng;
+        }
         vec2 cm = cmaskFiltered(uv);   // x: lights not baked, y: baked lamps (screen space shadows)
         vec4 gi = giFiltered(uv);      // near field: rgb light, a occlusion
 
@@ -1127,6 +1142,13 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                                      log2(yTot / max(dot(lEng, RO_LW), 1e-9)), log2(max(dot(dPhys, RO_LW) * exp2(uExposure), 1e-9)));
             else
                 omw_FragColor = vec4(100.0 * yDir / yTot, 100.0 * yBake / yTot, 100.0 * yNear / yTot, 1.0);
+            return;
+        }
+        if (uDebug > 14.5)
+        {   // 15: all the light (direct, baked bounce, screen GI, least light)
+            // on plain grey surfaces (albedo 0.5), geometric normals: compares
+            // with the path tracer's grey render (pt/pathtrace.py clay)
+            omw_FragColor.rgb = pow(max(0.5 * E, vec3(0.0)), vec3(1.0 / 2.2)) * IGI_HEADROOM;
             return;
         }
         if (uDebug > 13.5)

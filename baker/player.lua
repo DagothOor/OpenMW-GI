@@ -86,7 +86,7 @@ I.Settings.registerGroup {
           argument = { l10n = 'InteriorGI', items = {
               'dbgOff', 'dbgShares', 'dbgEngine', 'dbgFactor', 'dbgIndirect', 'dbgBounce', 'dbgAO', 'dbgNear',
               'dbgExtSun', 'dbgExtShadowMap', 'dbgExtScreen', 'dbgExtSky', 'dbgExtProbes', 'dbgExtLamps',
-              'dbgIntLamps', 'dbgIntLamp0', 'dbgIntLamp0Bright', 'dbgIntLamp0Depth', 'dbgIntDirect', 'dbgIntUnbaked', 'dbgContact' } } },
+              'dbgIntLamps', 'dbgIntLamp0', 'dbgIntLamp0Bright', 'dbgIntLamp0Depth', 'dbgIntDirect', 'dbgIntUnbaked', 'dbgContact', 'dbgClay' } } },
     },
 }
 local settings = storage.playerSection('SettingsInteriorGI')
@@ -99,7 +99,7 @@ local DEBUG = {
     dbgExtSun = { 1, 0 }, dbgExtShadowMap = { 2, 0 }, dbgExtScreen = { 3, 0 }, dbgExtSky = { 6, 0 },
     dbgExtProbes = { 7, 0 }, dbgExtLamps = { 8, 0 },
     dbgIntLamps = { 0, 1 }, dbgIntLamp0 = { 0, 2 }, dbgIntLamp0Bright = { 0, 3 }, dbgIntLamp0Depth = { 0, 6 },
-    dbgIntDirect = { 0, 7 }, dbgIntUnbaked = { 0, 8 }, dbgContact = { 14, 14 },
+    dbgIntDirect = { 0, 7 }, dbgIntUnbaked = { 0, 8 }, dbgContact = { 14, 14 }, dbgClay = { 0, 15 },
 }
 -- screen AO/GI quality: list item -> slices (pairs of directions), steps per direction
 local AO_QUALITY = { aoLow = { 1, 4 }, aoMedium = { 2, 4 }, aoHigh = { 2, 8 }, aoUltra = { 4, 8 } }
