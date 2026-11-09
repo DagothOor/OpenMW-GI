@@ -150,7 +150,7 @@ def baked(out_dir):
              "state": _state(os.path.join(sh_dir, shader + ".omwfx"), shader, True)}
         seen[shader] = r
         regions.append(r)
-    interiors = {"current": 0, "outdated": 0, "broken": 0}
+    interiors = {"current": 0, "outdated": 0, "broken": 0, "grey": 0}
     states = {}     # interior shader name -> state
     if os.path.isdir(sh_dir):
         for fn in sorted(os.listdir(sh_dir)):
@@ -165,6 +165,8 @@ def baked(out_dir):
             if "Baked physical interior lighting:" not in head and "LAMP_POS" not in head:
                 continue
             st = _state(p, name, False)
+            if st == "current" and writer.GREY_MARK in head:
+                st = "grey"   # debug bake (all surfaces grey)
             interiors[st] += 1
             states[name] = st
     return {"regions": regions, "interiors": interiors, "states": states}

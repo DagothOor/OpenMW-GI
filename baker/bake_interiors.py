@@ -54,6 +54,8 @@ def main():
     ap.add_argument("--box", action="append", default=[],
                     help="only interiors whose entrance (a door, also through other interiors) is in this "
                          "rectangle of exterior cells x0,y0,x1,y1 (repeatable); --cells still applies")
+    ap.add_argument("--grey", action="store_true",
+                    help="debug bake: every surface grey (albedo 0.5), to compare with a grey path-traced reference")
     ap.add_argument("--skip-existing", action="store_true",
                     help="do not rebake cells whose shader already exists in --out (resume an interrupted run)")
     ap.add_argument("--designer-lights", action="store_true",
@@ -111,11 +113,14 @@ def main():
             print("  no geometry, skipped")
             continue
         prep.prepare(sc)
+        if args.grey:
+            baker.make_grey(sc)
+            print("  debug bake: all surfaces grey")
         sc["light_pos"], sc["light_int"], sc["light_lum"] = baker.light_arrays(sc["lights"], att)
         sc["light_pp"], sc["light_ecol"], sc["light_ek"], sc["light_erad"] = \
             baker.engine_light_arrays(sc["lights"], att)
         res = baker.bake(sc, spacing=args.spacing, nrays=args.rays, bounces=args.bounces)
-        mapping[c["name"]] = writer.write_cell(args.out, c["name"], res, sc["lights"], sc["light_int"])
+        mapping[c["name"]] = writer.write_cell(args.out, c["name"], res, sc["lights"], sc["light_int"], grey=args.grey)
         baked_cells.append(c)
         writer.write_cells(args.out, {c["name"]: mapping[c["name"]]})   # usable at once, even if the run stops
         el = time.time() - t_start

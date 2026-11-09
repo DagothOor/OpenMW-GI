@@ -305,7 +305,22 @@ def set_share(text):
     return text
 
 
-def write_cell(out_dir, cell_name, res, lights=(), light_int=None):
+GREY_MARK = "// InteriorGI debug bake: every surface grey (albedo 0.5)"
+
+
+def mark_grey(text, grey):
+    """The grey debug bake (bake_interiors --grey) is marked by a first
+    line; is_current() then treats the cell as not baked (a normal bake
+    replaces it) and the map shows it in its own colour."""
+    text = text.replace("    " + GREY_MARK + "\n", "")
+    if not grey:
+        return text
+    # inside the main pass's code (a comment outside a block is not OMWFX)
+    i = text.index("    // Interior GI for ")
+    return text[:i] + "    " + GREY_MARK + "\n" + text[i:]
+
+
+def write_cell(out_dir, cell_name, res, lights=(), light_int=None, grey=False):
     name = shader_name(cell_name)
     tex_dir = os.path.join(out_dir, "textures", "interiorgi")
     sh_dir = os.path.join(out_dir, "shaders")
@@ -383,6 +398,7 @@ def write_cell(out_dir, cell_name, res, lights=(), light_int=None):
     # interiors have no sun: no terrain sun map (the sampler made every
     # interior shader load the island-wide map)
     text = set_terrain(text, None)
+    text = mark_grey(text, grey)
     print(f"  stored {info['kept']} bricks, atlas {tuple(info['atlas'])}")
     with open(os.path.join(sh_dir, name + ".omwfx"), "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
@@ -406,6 +422,8 @@ def is_current(shader_path):
             s = f.read()
     except OSError:
         return False
+    if GREY_MARK in s:
+        return False   # grey debug bake: a normal bake replaces it
     return f'version = "{MODEL_VERSION}";' in s and "sampler_3d igiShare {" in s and "sampler_3d igiAO {" in s \
         and ("sampler_2d igiDeep {" in s or "const int NLAMP = 0;" in s)
 

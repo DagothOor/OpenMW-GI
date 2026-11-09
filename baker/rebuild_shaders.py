@@ -87,6 +87,7 @@ def rebuild_interior(s):
     t = t.replace("@RT@", v["RT"])
     t = writer.set_share(t)
     t = writer.set_terrain(t, None)   # interiors: no terrain sun map
+    t = writer.mark_grey(t, writer.GREY_MARK in s)
     return t, []
 
 

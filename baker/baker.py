@@ -767,6 +767,21 @@ def deep_maps(lpos, lidx, lsize, smaps, R, verts, tris, uv, col, tmat, mat_tex, 
 # --------------------------------------------------------------------------
 # driver
 # --------------------------------------------------------------------------
+def make_grey(sc):
+    """Debug bake: every surface plain grey (albedo 0.5 after shade_hit's
+    sRGB -> linear), so the probes and their bounces match a grey
+    path-traced reference.  Base textures (not glow maps, emission stays)
+    to 0.5^(1/2.2), vertex colours and material scales to 1; alpha kept
+    (alpha-tested leaves keep their holes)."""
+    base = set(int(t) for t in sc["mat_tex"] if t >= 0)
+    glow = set(int(t) for t in sc["mat_glow"] if t >= 0)
+    g = 0.5 ** (1.0 / 2.2)
+    for t in base - glow:
+        sc["atlas"][t, :, :, :3] = g
+    sc["acol"][:, :3] = 1.0
+    sc["mat_kalb"][:] = 1.0
+
+
 SHARE_N = 4        # lamps per probe whose share of the bounced light is stored
 SHARE_Q = 15.0     # share quantised to 1/15 (4 bits)
 
