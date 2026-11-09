@@ -38,7 +38,7 @@ SPACE = CODES[" "]
 # row -> label (8 characters at most); the value is drawn after it
 ROWS = {
     0: "DIRECT", 1: "BAKE IND", 2: "SSAO", 3: "SSGI", 4: "E TOTAL", 5: "ENGINE",
-    6: "FACTOR", 7: "UNBAKED", 8: "DIR %", 9: "IND %", 10: "SSGI %",
+    6: "FACTOR", 7: "UNBAKED", 8: "DIR %", 9: "IND %", 10: "SSGI %", 11: "FLOOR",
     12: "EXPO EV", 13: "AVG", 14: "KEY", 15: "CTR IN", 16: "CTR EXP", 17: "LOCK", 18: "LUT",
 }
 # light values are written as EV (log2 of linear light), shares in %

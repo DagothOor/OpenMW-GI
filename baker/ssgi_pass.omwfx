@@ -573,7 +573,7 @@ fragment out(rt1=@CMRT@_fin, rt2=@CMRT@_gi) {
     // Debug readout (uReadout): the first three pixels of the bottom row of
     // @CMRT@_fin hold the terms of the pixel at the centre of the view
     // (computed there by the main pass, see "probe"); they are drawn as a
-    // panel at the top left, rows 0..10.  igi_exposure draws rows 12..17 and
+    // panel at the top left, rows 0..11 (11: the least light, FLOOR).  igi_exposure draws rows 12..17 and
     // passes this panel through unchanged (white text on black).
     omw_In vec2 omw_TexCoord;
 
@@ -595,7 +595,8 @@ fragment out(rt1=@CMRT@_fin, rt2=@CMRT@_gi) {
         if (row < 7.5) return v1.a;
         if (row < 8.5) return v2.r;
         if (row < 9.5) return v2.g;
-        return v2.b;
+        if (row < 10.5) return v2.b;
+        return v2.a;
     }
 
     void main()
@@ -618,10 +619,10 @@ fragment out(rt1=@CMRT@_fin, rt2=@CMRT@_gi) {
             if (gl_FragCoord.y < 1.0 && gl_FragCoord.x < 3.0)   // the probe pixels: hide them
                 c = omw_Texture2D(@CMRT@_fin, omw_TexCoord + vec2(0.0, omw.rcpResolution.y)).rgb;
             vec2 p = vec2(gl_FragCoord.x, omw.resolution.y - gl_FragCoord.y) - vec2(IGI_RO_X, IGI_RO_Y);
-            if (p.x > -6.0 && p.x < IGI_RO_W + 6.0 && p.y > -6.0 && p.y < 11.0 * IGI_RO_LINE + 6.0)
+            if (p.x > -6.0 && p.x < IGI_RO_W + 6.0 && p.y > -6.0 && p.y < 12.0 * IGI_RO_LINE - 3.0)
             {
                 float row = floor(p.y / IGI_RO_LINE);
-                bool inText = p.x >= 0.0 && p.y >= 0.0 && row < 10.5;
+                bool inText = p.x >= 0.0 && p.y >= 0.0 && row < 11.5;
                 c = vec3(inText ? igiReadoutText(p, row, roValue(row)) : 0.0);
             }
         }

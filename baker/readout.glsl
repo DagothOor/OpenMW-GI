@@ -152,6 +152,14 @@ float igiLabel(float row, float col)
         if (abs(col - 4.0) < 0.5) return 0.0;
         if (abs(col - 5.0) < 0.5) return 1.0;
     }
+    if (abs(row - 11.0) < 0.5)
+    {
+        if (abs(col - 0.0) < 0.5) return 20.0;
+        if (abs(col - 1.0) < 0.5) return 25.0;
+        if (abs(col - 2.0) < 0.5) return 28.0;
+        if (abs(col - 3.0) < 0.5) return 28.0;
+        if (abs(col - 4.0) < 0.5) return 30.0;
+    }
     if (abs(row - 12.0) < 0.5)
     {
         if (abs(col - 0.0) < 0.5) return 19.0;

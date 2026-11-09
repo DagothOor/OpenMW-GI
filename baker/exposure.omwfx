@@ -369,13 +369,13 @@ fragment main(rt1=igiAdapt, rt2=igiWhite) {
         vec4 c = omw_GetLastShader(omw_TexCoord);
         if (uReadout > 0.5)
         {
-            // debug readout: the cell shader's panel (rows 0..10, white on
+            // debug readout: the cell shader's panel (rows 0..11, white on
             // black) unchanged, then rows 12..18 of this pass
             vec2 p = vec2(gl_FragCoord.x, omw.resolution.y - gl_FragCoord.y) - vec2(IGI_RO_X, IGI_RO_Y);
             if (p.x > -6.0 && p.x < IGI_RO_W + 6.0 && p.y > -6.0 && p.y < 19.0 * IGI_RO_LINE + 6.0)
             {
                 float row = floor(p.y / IGI_RO_LINE);
-                if (p.y < 11.0 * IGI_RO_LINE + 3.0)
+                if (p.y < 12.0 * IGI_RO_LINE - 3.0)
                 {
                     omw_FragColor = c;
                     return;

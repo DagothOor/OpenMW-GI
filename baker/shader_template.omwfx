@@ -1083,6 +1083,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                 eDir = vec3(0.0);                        // 5: without direct light
         }
         vec3 E = eDir + eBake + eNear;
+        float yFloor = 0.0;   // luminance the floor adds (readout)
         // floor (uAmbientFloor): a share of the cell's ambient with the
         // baked and the screen ambient occlusion (bakes before the baked
         // one: the screen AO only), fading
@@ -1100,7 +1101,10 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             float yF = dot(eF, vec3(0.2126, 0.7152, 0.0722));
             float yE0 = dot(E, vec3(0.2126, 0.7152, 0.0722));
             if (yF > 0.0)
+            {
+                yFloor = yF * yF / (yF + yE0);
                 E += eF * (yF / (yF + yE0));
+            }
         }
         // At most 4 EV of brightening: the frame is 8 bit, a dark pixel
         // brightened more turns into steps and noise.
@@ -1141,14 +1145,18 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                 omw_FragColor = vec4(log2(yTot), log2(max(dot(lEng, RO_LW), 1e-9)),
                                      log2(yTot / max(dot(lEng, RO_LW), 1e-9)), log2(max(dot(dPhys, RO_LW) * exp2(uExposure), 1e-9)));
             else
-                omw_FragColor = vec4(100.0 * yDir / yTot, 100.0 * yBake / yTot, 100.0 * yNear / yTot, 1.0);
+                omw_FragColor = vec4(100.0 * yDir / yTot, 100.0 * yBake / yTot, 100.0 * yNear / yTot, log2(max(yFloor, 1e-9)));
             return;
         }
         if (uDebug > 14.5)
         {   // 15: all the light (direct, baked bounce, screen GI, least light)
             // on plain grey surfaces (albedo 0.5), geometric normals: compares
             // with the path tracer's grey render (pt/pathtrace.py clay)
+            // with the view depth in a, so the screen GI of the next frame
+            // takes this grey frame as the light nearby surfaces send (as
+            // the path tracer's bounces between grey surfaces)
             omw_FragColor.rgb = pow(max(0.5 * E, vec3(0.0)), vec3(1.0 / 2.2)) * IGI_HEADROOM;
+            omw_FragColor.a = -(omw.viewMatrix * vec4(P, 1.0)).z;
             return;
         }
         if (uDebug > 13.5)
