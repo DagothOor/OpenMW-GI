@@ -80,7 +80,7 @@ I.Settings.registerGroup {
         { key = 'profile', renderer = 'select', default = 'profOff', name = 'profileName',
           description = 'profileDescription',
           argument = { l10n = 'InteriorGI', items = {
-              'profOff', 'profLamps', 'profProbes', 'profMask', 'profSsgi', 'profEngine', 'profPass' } } },
+              'profOff', 'profLamps', 'profProbes', 'profMask', 'profSsgi', 'profEngine', 'profPass', 'profOldShadows' } } },
         { key = 'debugMode', renderer = 'select', default = 'dbgOff', name = 'debugViewName',
           description = 'debugViewDescription',
           argument = { l10n = 'InteriorGI', items = {
@@ -111,7 +111,7 @@ end
 local SPLIT = { splitOff = 0, splitNear = 1, splitGI = 2, splitAO = 3, splitBake = 4, splitDirect = 5,
     splitEngine = 6, splitLut = 7 }
 -- measurement: list item -> uProfile (a part of the shader switched off)
-local PROFILE = { profOff = 0, profLamps = 1, profProbes = 2, profMask = 3, profSsgi = 4, profEngine = 5, profPass = 6 }
+local PROFILE = { profOff = 0, profLamps = 1, profProbes = 2, profMask = 3, profSsgi = 4, profEngine = 5, profPass = 6, profOldShadows = 7 }
 local function profileValue()
     return PROFILE[settings:get('profile') or 'profOff'] or 0
 end

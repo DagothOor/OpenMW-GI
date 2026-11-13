@@ -1,9 +1,9 @@
 uniform_float uProfile {
     default = 0.0;
     min = 0.0;
-    max = 6.0;
+    max = 7.0;
     static = false;
-    description = "Measurement (player.lua): switch one part off to see what it costs. 0 everything, 1 interiors without the baked lamps loop, 2 without the probes, 3 without the screen shadow masks, 4 without the screen AO/GI pass, 5 without the engine lights loop, 6 the frame passed through (only the passes' fixed cost).";
+    description = "Measurement (player.lua): switch one part off to see what it costs. 0 everything, 1 interiors without the baked lamps loop, 2 without the probes, 3 without the screen shadow masks, 4 without the screen AO/GI pass, 5 without the engine lights loop, 6 the frame passed through (only the passes' fixed cost), 7 interior lamp shadows the old way (PCSS on the depth maps instead of the deep shadow maps), to compare picture and cost.";
 }
 
 uniform_float uSSAO {
@@ -336,7 +336,7 @@ fragment ssgi(target=@CMRT@_gi, rt1=@CMRT@_fin, rt2=@CMRT@_zp) {
         omw_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
         if (uSSAO < 0.5 && uSSGI < 0.5)
             return;
-        if (abs(uProfile - 4.0) < 0.5 || uProfile > 5.5)
+        if (abs(uProfile - 4.0) < 0.5 || abs(uProfile - 6.0) < 0.5)
             return;   // measurement: without this pass
         vec2 uv = omw_TexCoord;
         if (omw_GetDepth(uv) >= 0.999999)

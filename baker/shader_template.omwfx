@@ -102,7 +102,7 @@ fragment cmask(target=@CMRT@, rt1=@RT@) {
     void main()
     {
         omw_FragColor = vec4(1.0);
-        if (abs(uProfile - 3.0) < 0.5 || uProfile > 5.5)
+        if (abs(uProfile - 3.0) < 0.5 || abs(uProfile - 6.0) < 0.5)
             return;   // measurement: without the screen shadow masks
         if (omw_GetDepth(omw_TexCoord) >= 0.999999)
             return;
@@ -152,10 +152,13 @@ fragment cmask(target=@CMRT@, rt1=@RT@) {
             // the baked flame visibility first: where the lamp is fully
             // shadowed by static geometry the screen ray is not needed;
             // elsewhere the lamp counts with the light it really gives
-            float vb = deepVisibility(float(k), lp, P, N);
-            if (vb < 0.02)
-                continue;
-            li *= vb;
+            if (abs(uProfile - 7.0) >= 0.5)
+            {
+                float vb = deepVisibility(float(k), lp, P, N);
+                if (vb < 0.02)
+                    continue;
+                li *= vb;
+            }
 #endif
             t1 += li;
             c1 += li * contactShadow(P, N, l, min(uContactLength, d - max(3.0 * LAMP_COL[k].w, 12.0)), rot, jit, IGI_LAMP_THICK, (LAMP_COL[k].w > 0.0 ? LAMP_COL[k].w : IGI_LAMP_SIZE) / max(d, 1.0));
@@ -828,7 +831,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         if (dot(N, N) < 0.04)  // |N| = 0.5..1 carries the sun shadow (core shaders)
             return;
         N = normalize(N);
-        if (uProfile > 5.5)
+        if (abs(uProfile - 6.0) < 0.5)
             return;   // measurement: the frame passed through
         vec3 P = omw_GetWorldPosFromUV(uv);
         if (uDebug > 14.5)
@@ -909,6 +912,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         float rnd = fract((h3.x + h3.y) * h3.z);
         int count = abs(uProfile - 5.0) < 0.5 ? 0 : omw_GetPointLightCount();   // 5: measurement
         bool noLamps = abs(uProfile - 1.0) < 0.5;                               // 1: measurement
+        bool oldSh = abs(uProfile - 7.0) < 0.5;    // 7: comparison, the shadows before the deep maps (PCSS)
         for (int i = 0; i < count; ++i)
         {
             vec3 lp = omw_GetPointLightWorldPos(i);
@@ -952,7 +956,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         float wLamps = 0.0;
         for (int k = 0; k < NLAMP; ++k)
         {
-            if (noLamps)
+            if (noLamps || oldSh)
                 break;
             vec3 lvw = LAMP_POS[k].xyz - P;
             float dw2 = dot(lvw, lvw);
@@ -983,6 +987,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             vec3 dl = towardsHue(LAMP_COL[k].rgb, hueAmb, hueK * (1.0 - exp(-d / max(uLampHueRadius * r, 1.0))))
                     * (m / max(d * d, 1.0));
 #if IGI_DEEP
+            if (!oldSh)
+            {
             // A lamp giving under 1% of the baked lamps' light here is not
             // shadow-tested: its light is added later with the average
             // visibility of the tested ones.  Caldera Governor's Hall, 34
@@ -1002,7 +1008,9 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                 float vb = deepVisibility(float(k), lp, P, N);
                 dl *= d < 2.0 * r ? min(cm.y, vb) : vb;
             }
-#else
+            }
+            else
+#endif
             if (d < 2.0 * r)
             {
                 dl *= min(cm.y, lampVisibility(float(k), LAMP_COL[k].w, lp, P, N, rnd));   // one mask: min, not product; cm.y = filtered screen space shadow (mask pass)
@@ -1017,7 +1025,6 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             }
             else
                 dl *= lampVisibilityPCF(float(k), lp, P, N, rnd);
-#endif
 #if IGI_DEEP
             dSha += dot(dl, LWl) * cs;
 #endif
