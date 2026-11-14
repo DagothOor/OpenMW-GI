@@ -81,8 +81,8 @@ uniform_float uStrength {
 @FLICKPASS@
 
 render_target @CMRT@ {
-    width_ratio = 0.5;
-    height_ratio = 0.5;
+    width_ratio = 1.0;
+    height_ratio = 1.0;
     internal_format = rgba16f;
     source_type = float;
     source_format = rgba;
@@ -95,9 +95,9 @@ render_target @CMRT@ {
 
 fragment cmask(target=@CMRT@, rt1=@RT@) {
     // Screen space shadows, step positions jittered per pixel; the main pass
-    // filters them (cmaskFiltered).  Half resolution (render target above:
-    // one ray per 2x2 pixels, filtered with the full resolution depth);
-    // Governor's Hall, 1440p: the mask pass took 5.3 ms of 18.  x: share of the light of lights not
+    // filters them (cmaskFiltered).  Full resolution: these shadows also
+    // sharpen the soft baked ones (half resolution was tried, 14.11: too
+    // noisy and soft).  x: share of the light of lights not
     // known at bake time that reaches the pixel, y: the same for the baked
     // lamps (their baked shadow maps are applied in the main pass).
 @COMMON@
@@ -841,7 +841,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
     vec2 cmaskFiltered(vec2 uv)
     {
         float zc = omw_GetLinearDepth(uv);
-        vec2 px = 2.0 * omw.rcpResolution;   // the mask is half resolution: 5x5 of its texels, not of screen pixels
+        vec2 px = omw.rcpResolution;
         vec2 acc = vec2(0.0);
         float ws = 0.0;
         for (int y = -2; y <= 2; ++y)
