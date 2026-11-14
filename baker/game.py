@@ -93,6 +93,7 @@ class Game:
                         r["ltex"] = self.lands[r["grid"]]["ltex"]
                     self.lands[r["grid"]] = r
                     continue
+                r["src"] = fi   # content index of the file this record comes from
                 if r["type"] == "Cell":
                     for x in r["references"]:
                         mi = x.get("mast_index", 0)
@@ -110,6 +111,8 @@ class Game:
         else:
             store, key = self.cells, r["name"].lower()
         old = store.get(key)
+        # every file that has this cell (masters of a plugin overriding it)
+        r["src_files"] = sorted(set((old or {}).get("src_files", [])) | {r.get("src", -1)})
         if old is None:
             store[key] = r
             return

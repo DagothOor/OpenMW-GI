@@ -662,6 +662,20 @@ def write_esp(out_dir, cells, masters, tes3conv=None, records=None, encoding="wi
             if fo:   # physical flame (flames.py): radius and colour for the engine
                 r2["data"]["radius_new"], r2["data"]["color_new"] = fo
             lights.append(r2)
+    # masters: only the files the written records come from (the cells' and
+    # the lights'), in load order.  Listing every content file made the ESP
+    # demand plugins it does not use (a sound mod loaded after it: OpenMW
+    # refuses to start).  masters given as (name, size) are kept as they are.
+    if masters and len(masters[0]) == 3:
+        need = set()
+        for c in out_cells:
+            need.update(c.get("src_files", []))
+        for r in lights:
+            need.add(r.get("src", -1))
+        if -1 in need:
+            masters = [(n, sz) for n, sz, fi in masters]
+        else:
+            masters = [(n, sz) for n, sz, fi in masters if fi in need]
     tes3.write_plugin(os.path.join(out_dir, "InteriorGI.esp"), masters, out_cells, lights,
                       "InteriorGI", "Interior sunlight set to zero, engine light flicker off, physical flames (InteriorGI).",
                       encoding)

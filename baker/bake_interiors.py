@@ -131,10 +131,10 @@ def main():
     # the ESP covers every baked cell, of this run and of earlier ones
     baked_cells = [c for c in game.interior_cells() if c["name"].lower() in full]
     masters = []
-    for name in content:
+    for fi, name in enumerate(content):
         p = find_in_data(name, data_dirs)
         if p and name.lower().endswith((".esm", ".esp", ".omwaddon")):
-            masters.append((name, os.path.getsize(p)))
+            masters.append((name, os.path.getsize(p), fi))
     import flames
     fo = flames.record_overrides(game.records, game.vfs, att) if flames.ENABLED else {}
     print(f"{len(fo)} flame lights set to physical brightness")
