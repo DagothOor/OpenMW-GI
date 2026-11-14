@@ -566,12 +566,13 @@ def write_lua(out_dir, mapping, records=None, cells=None):
     return full
 
 
-SCRIPTS = ("player.lua", "moons.lua", "moonmath.lua")
+SCRIPTS = ("player.lua", "moons.lua", "moonmath.lua", "menu.lua")
 
 
 def write_scripts(out_dir):
     """player.lua (cell shaders, settings), moons.lua + moonmath.lua (night
-    light from the moons) and their registration"""
+    light from the moons), menu.lua (list renderer of the settings) and
+    their registration"""
     sdir = os.path.join(out_dir, "scripts", "interiorgi")
     os.makedirs(sdir, exist_ok=True)
     for fn in SCRIPTS:
@@ -580,7 +581,7 @@ def write_scripts(out_dir):
         with open(os.path.join(sdir, fn), "w", encoding="utf-8", newline="\n") as f:
             f.write(t)
     with open(os.path.join(out_dir, "InteriorGI.omwscripts"), "w", encoding="utf-8", newline="\n") as f:
-        f.write("PLAYER: scripts/interiorgi/player.lua\nPLAYER: scripts/interiorgi/moons.lua\n")
+        f.write("MENU: scripts/interiorgi/menu.lua\nPLAYER: scripts/interiorgi/player.lua\nPLAYER: scripts/interiorgi/moons.lua\n")
     write_sun_flash(out_dir)
     copy_luts(out_dir)
 

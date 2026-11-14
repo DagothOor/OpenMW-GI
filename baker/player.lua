@@ -8,6 +8,8 @@ local postprocessing = require('openmw.postprocessing')
 local storage = require('openmw.storage')
 local async = require('openmw.async')
 local I = require('openmw.interfaces')
+local ui = require('openmw.ui')
+local core = require('openmw.core')
 local cells = require('scripts.interiorgi.cells')
 local flickerTypes = require('scripts.interiorgi.flicker')
 -- designer's ambient colour per baked cell (InteriorGI.esp sets a grey carrier)
@@ -73,15 +75,17 @@ I.Settings.registerGroup {
           description = 'exposureLockDescription' },
         { key = 'readout', renderer = 'checkbox', default = false, name = 'readoutName',
           description = 'readoutDescription' },
-        { key = 'split', renderer = 'select', default = 'splitOff', name = 'splitName',
+        { key = 'showMode', renderer = 'checkbox', default = false, name = 'showModeName',
+          description = 'showModeDescription' },
+        { key = 'split', renderer = 'igiList', default = 'splitOff', name = 'splitName',
           description = 'splitDescription',
           argument = { l10n = 'InteriorGI', items = {
               'splitOff', 'splitNear', 'splitGI', 'splitAO', 'splitBake', 'splitDirect', 'splitEngine', 'splitLut' } } },
-        { key = 'profile', renderer = 'select', default = 'profOff', name = 'profileName',
+        { key = 'profile', renderer = 'igiList', default = 'profOff', name = 'profileName',
           description = 'profileDescription',
           argument = { l10n = 'InteriorGI', items = {
               'profOff', 'profLamps', 'profProbes', 'profMask', 'profSsgi', 'profEngine', 'profPass', 'profOldShadows' } } },
-        { key = 'debugMode', renderer = 'select', default = 'dbgOff', name = 'debugViewName',
+        { key = 'debugMode', renderer = 'igiList', default = 'dbgOff', name = 'debugViewName',
           description = 'debugViewDescription',
           argument = { l10n = 'InteriorGI', items = {
               'dbgOff', 'dbgShares', 'dbgEngine', 'dbgFactor', 'dbgIndirect', 'dbgBounce', 'dbgAO', 'dbgNear',
@@ -382,7 +386,48 @@ local function applySettings()
         pcall(current.setFloat, current, 'uProfile', profileValue())
     end
 end
-settings:subscribe(async:callback(function() applySettings() end))
+-- name of the active debug view / split / measurement at the top of the
+-- screen (setting 'showMode'), so it is seen on screenshots
+local modeLabel = nil
+local function updateModeLabel()
+    local parts = {}
+    if settings:get('showMode') then
+        local l10n = core.l10n('InteriorGI')
+        local d = settings:get('debugMode') or 'dbgOff'
+        local sp = settings:get('split') or 'splitOff'
+        local pr = settings:get('profile') or 'profOff'
+        if d ~= 'dbgOff' then table.insert(parts, l10n('debugViewName') .. ': ' .. l10n(d)) end
+        if sp ~= 'splitOff' then table.insert(parts, l10n('splitName') .. ': ' .. l10n(sp)) end
+        if pr ~= 'profOff' then table.insert(parts, l10n('profileName') .. ': ' .. l10n(pr)) end
+    end
+    local text = table.concat(parts, '   |   ')
+    if text == '' then
+        if modeLabel then modeLabel:destroy(); modeLabel = nil end
+        return
+    end
+    local layout = {
+        layer = 'HUD',
+        type = ui.TYPE.Text,
+        props = {
+            text = text,
+            textSize = 18,
+            textColor = util.color.rgb(1, 1, 1),
+            textShadow = true,
+            textShadowColor = util.color.rgb(0, 0, 0),
+            relativePosition = util.vector2(0.5, 0.0),
+            anchor = util.vector2(0.5, 0.0),
+            position = util.vector2(0, 4),
+        },
+    }
+    if modeLabel then
+        modeLabel.layout = layout
+        modeLabel:update()
+    else
+        modeLabel = ui.create(layout)
+    end
+end
+
+settings:subscribe(async:callback(function() applySettings(); updateModeLabel() end))
 
 local function switchTo(key)
     if current ~= nil then
@@ -471,6 +516,10 @@ return {
         end,
         onLoad = function()
             currentKey = false
+            updateModeLabel()
+        end,
+        onInit = function()
+            updateModeLabel()
         end,
     },
 }
