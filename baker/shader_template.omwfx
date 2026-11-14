@@ -287,7 +287,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
     // Share of a probe's bounced light that still has its lamp.  The bake
     // stores per probe the 4 baked lamps (shadow slots) with the largest
     // share of the light bounced to it: (slot + 1) * 16 + share * 15.  A lamp
-    // taken or disabled has multiplier 0 in row 1 of the flicker target.
+    // taken or disabled has presence (g of row 1 of the flicker target)
+    // falling to 0.
     float shareKept(vec3 t)
     {
 #if IGI_SHARE
@@ -300,8 +301,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                 continue;
             float slot = floor(x / 16.0) - 1.0;
             float w = (x - (slot + 1.0) * 16.0) / 15.0;
-            if (slot < float(NLAMP) && omw_Texture2D(@RT@, vec2((slot + 0.5) / 128.0, 0.75)).r <= 0.0)
-                gone += w;
+            if (slot < float(NLAMP))
+                gone += w * (1.0 - clamp(omw_Texture2D(@RT@, vec2((slot + 0.5) / 128.0, 0.75)).g, 0.0, 1.0));
         }
         return clamp(1.0 - gone, 0.0, 1.0);
 #else
@@ -1064,8 +1065,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                 vec3 dv = LAMP_POS[k].xyz - P;
                 float wk = dot(LAMP_COL[k].rgb, vec3(0.2126, 0.7152, 0.0722)) / (dot(dv, dv) + LAMP_POS[k].w * LAMP_POS[k].w);
                 wAll += wk;
-                if (omw_Texture2D(@RT@, vec2((float(k) + 0.5) / 128.0, 0.75)).r <= 0.0)
-                    wGone += wk;
+                wGone += wk * (1.0 - clamp(omw_Texture2D(@RT@, vec2((float(k) + 0.5) / 128.0, 0.75)).g, 0.0, 1.0));
             }
             if (wGone > 0.0)
                 eInd *= 1.0 - wGone / wAll;
@@ -1093,6 +1093,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         }
         vec3 E = eDir + eBake + eNear;
         float yFloor = 0.0;   // luminance the floor adds (readout)
+        vec3 eFloor = vec3(0.0);
         // floor (uAmbientFloor): a share of the cell's ambient with the
         // baked and the screen ambient occlusion (bakes before the baked
         // one: the screen AO only), fading out as the light of the place
@@ -1117,7 +1118,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             if (yF > 0.0)
             {
                 yFloor = yF * yF / (yF + yE0);
-                E += eF * (yF / (yF + yE0));
+                eFloor = eF * (yF / (yF + yE0));
+                E += eFloor;
             }
         }
         // At most 4 EV of brightening: the frame is 8 bit, a dark pixel
@@ -1132,7 +1134,9 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         // channel the engine barely lights (red under a blue lantern) it
         // multiplied the texture's grain by up to 16: rainbow speckle.  A
         // channel the frame does not have cannot be made from nothing anyway.
-        vec3 EC = dirC * exp2(uExposure) + eBake + eNear;
+        // (with the floor: where it is the only light, the colour came from
+        // the screen GI's noise alone, view dependent purple banding)
+        vec3 EC = dirC * exp2(uExposure) + eBake + eNear + eFloor;
         float yE = dot(E, vec3(0.2126, 0.7152, 0.0722));
         float yL = dot(lEng, vec3(0.2126, 0.7152, 0.0722));
         float yEC = max(dot(EC, vec3(0.2126, 0.7152, 0.0722)), 1e-9);

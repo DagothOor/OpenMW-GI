@@ -29,7 +29,7 @@ uniform_vec4 uHere {
     default = vec4(0.0, 0.0, 0.0, 0.0);
     size = 128;
     static = false;
-    description = "Positions of the light objects present in the cell now (player.lua): a baked lamp with none of them near is gone (taken, disabled) and gives no light.";
+    description = "Positions of the light objects present in the cell now (player.lua), w = 1 present, falling to 0 after the object is gone: a baked lamp with none of them near is gone (taken, disabled) and gives no light.";
 }
 
 uniform_float uHereN {
@@ -117,6 +117,7 @@ fragment flick(target=@RT@) {
         {
             // second row: the baked lamps of this cell by index (shadow slot)
             float mk = 1.0;
+            float pres = 1.0;
             if (i < NFLICK)
             {
                 float sl = floor(FLICK[i].w / 8.0 + 0.001);
@@ -127,25 +128,25 @@ fragment flick(target=@RT@) {
                 // position is its light node, which lies within a few dozen
                 // units of the origin (HERE_RADIUS).  Two lamps closer than
                 // that cannot be told apart: one taken leaves both lit.
+                // uHere[j].w: 1 = there, falling to 0 over a second or two
+                // after it was taken (the script fades it out), so its light
+                // dies away instead of switching off.
                 if (uHereN > -0.5)
                 {
-                    bool here = false;
+                    pres = 0.0;
                     for (int j = 0; j < 128; ++j)
                     {
                         if (float(j) >= uHereN)
                             break;
                         vec3 dv = uHere[j].xyz - FLICK[i].xyz;
                         if (dot(dv, dv) < HERE_RADIUS * HERE_RADIUS)
-                        {
-                            here = true;
-                            break;
-                        }
+                            pres = max(pres, uHere[j].w);
                     }
-                    if (!here)
-                        mk = 0.0;
+                    mk *= pres;
                 }
             }
-            omw_FragColor = vec4(mk, 0.0, 0.0, 1.0);
+            // r: brightness multiplier (flicker * presence), g: presence alone
+            omw_FragColor = vec4(mk, pres, 0.0, 1.0);
             return;
         }
         float m = 1.0;

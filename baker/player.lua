@@ -201,29 +201,69 @@ local function scanStatic()
     end
     if #here > MAX_HERE then
         hereList = nil
+        prevHere = nil
+        fading = {}
     else
         hereList = here
+        updateFading(here)
     end
 end
 
 -- the light objects present now, for the baked lamps (flicker pass):
 -- a lamp taken or disabled gives no light
+-- light objects gone since the last scan: their light dies away over
+-- FADE_GONE seconds instead of switching off (the scan comes up to RESCAN
+-- late anyway)
+local FADE_GONE = 1.5
+local fading = {}                      -- { pos = vector3, w = 1..0 }
+local prevHere = nil
+
+local function near(a, b)
+    return (a - b):length() < 1.0
+end
+
+local function updateFading(here)
+    if prevHere and here then
+        for _, p in ipairs(prevHere) do
+            local still = false
+            for _, q in ipairs(here) do
+                if near(p, q) then still = true break end
+            end
+            if not still then
+                table.insert(fading, { pos = p, w = 1.0 })
+            end
+        end
+        -- put back: no longer fading
+        for i = #fading, 1, -1 do
+            for _, q in ipairs(here) do
+                if near(fading[i].pos, q) then table.remove(fading, i) break end
+            end
+        end
+    end
+    prevHere = here
+end
+
 local function sendHere(shader)
     if hereList == nil then
         pcall(shader.setFloat, shader, 'uHereN', -1.0)
         return
     end
     local arr = {}
-    for i = 1, MAX_HERE do
-        local p = hereList[i]
-        if p then
-            arr[i] = util.vector4(p.x, p.y, p.z, 1)
-        else
-            arr[i] = util.vector4(0, 0, 0, 0)
-        end
+    local n = 0
+    for _, p in ipairs(hereList) do
+        n = n + 1
+        arr[n] = util.vector4(p.x, p.y, p.z, 1)
+    end
+    for _, f in ipairs(fading) do
+        if n >= MAX_HERE then break end
+        n = n + 1
+        arr[n] = util.vector4(f.pos.x, f.pos.y, f.pos.z, f.w)
+    end
+    for i = n + 1, MAX_HERE do
+        arr[i] = util.vector4(0, 0, 0, 0)
     end
     pcall(shader.setVector4Array, shader, 'uHere', arr)
-    pcall(shader.setFloat, shader, 'uHereN', #hereList)
+    pcall(shader.setFloat, shader, 'uHereN', n)
 end
 
 local function collect()
@@ -399,6 +439,8 @@ return {
                 switchTo(key)
                 rescanTimer = 0
                 scansHere = 0
+                prevHere = nil
+                fading = {}
                 if current then
                     pcall(current.setFloat, current, 'uHereN', -1.0)
                 end
@@ -416,6 +458,12 @@ return {
                 if scansHere >= 2 and string.sub(currentKey or '', 1, 4) ~= 'ext:' then
                     sendHere(current)
                 end
+            elseif #fading > 0 and scansHere >= 2 then
+                for i = #fading, 1, -1 do
+                    fading[i].w = fading[i].w - dt / FADE_GONE
+                    if fading[i].w <= 0 then table.remove(fading, i) end
+                end
+                sendHere(current)
             end
             if string.sub(currentKey or '', 1, 4) ~= 'ext:' then
                 pcall(current.setVector4Array, current, 'uFlick', collect())
