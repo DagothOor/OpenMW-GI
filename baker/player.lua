@@ -191,30 +191,6 @@ local function isEnabled(obj)
     return not ok or e ~= false
 end
 
-local function scanStatic()
-    staticLights = {}
-    local here = {}
-    for _, obj in ipairs(nearby.items) do
-        if types.Light.objectIsInstance(obj) and obj.count > 0 and isEnabled(obj) then
-            table.insert(here, obj.position)
-            local t = typeOfLight(obj)
-            if t then
-                table.insert(staticLights, { pos = obj.position, code = t * 1000 + seedOf(obj) })
-            end
-        end
-    end
-    if #here > MAX_HERE then
-        hereList = nil
-        prevHere = nil
-        fading = {}
-    else
-        hereList = here
-        updateFading(here)
-    end
-end
-
--- the light objects present now, for the baked lamps (flicker pass):
--- a lamp taken or disabled gives no light
 -- light objects gone since the last scan: their light dies away over
 -- FADE_GONE seconds instead of switching off (the scan comes up to RESCAN
 -- late anyway)
@@ -247,6 +223,30 @@ local function updateFading(here)
     prevHere = here
 end
 
+local function scanStatic()
+    staticLights = {}
+    local here = {}
+    for _, obj in ipairs(nearby.items) do
+        if types.Light.objectIsInstance(obj) and obj.count > 0 and isEnabled(obj) then
+            table.insert(here, obj.position)
+            local t = typeOfLight(obj)
+            if t then
+                table.insert(staticLights, { pos = obj.position, code = t * 1000 + seedOf(obj) })
+            end
+        end
+    end
+    if #here > MAX_HERE then
+        hereList = nil
+        prevHere = nil
+        fading = {}
+    else
+        hereList = here
+        updateFading(here)
+    end
+end
+
+-- the light objects present now, for the baked lamps (flicker pass):
+-- a lamp taken or disabled gives no light
 local function sendHere(shader)
     if hereList == nil then
         pcall(shader.setFloat, shader, 'uHereN', -1.0)
