@@ -305,8 +305,8 @@ async function init(){const s=await (await fetch('/settings')).json();for(const 
 document.getElementById('boxes').addEventListener('input',draw);loadMap(false);poll()}
 // ---------------- exterior map ----------------
 const M={cells:[],byKey:{},names:[],regions:[],img:null,bx:[0,0,0,0],cx:0,cy:0,sc:8,drag:null,pan:null,loaded:false};
-const STC={current:'#3fae5a',outdated:'#e0902a',broken:'#d04040',missing:'#d04040',grey:'#3f7fd0'};
-const STN={grey:'отладочное запекание: всё серое',current:'шейдер актуален',outdated:'шейдер не обновлён — нужно «Обновить шейдеры»',broken:'нужно запечь заново (в шейдере нет данных запекания)',missing:'шейдер не найден — нужно запечь заново'};
+const STC={current:'#3fae5a',outdated:'#e0902a',broken:'#d04040',missing:'#d04040',grey:'#3f7fd0',olddata:'#a35fd0'};
+const STN={olddata:'запечено старой версией бейкера (нет долей ламп, AO, глубоких карт теней) — нужно перепечь',grey:'отладочное запекание: всё серое',current:'шейдер актуален',outdated:'шейдер не обновлён — нужно «Обновить шейдеры»',broken:'нужно запечь заново (в шейдере нет данных запекания)',missing:'шейдер не найден — нужно запечь заново'};
 async function loadMap(force){
  const tip=document.getElementById('maptip');tip.textContent='Загрузка карты…';
  try{const q='/mapdata?cfg='+encodeURIComponent(document.getElementById('cfg').value)+'&out='+encodeURIComponent(document.getElementById('out').value);
@@ -320,7 +320,7 @@ async function loadMap(force){
  M.names=Object.entries(nm).map(([n,a])=>[n,a.reduce((s,c)=>s+c[0],0)/a.length+0.5,a.reduce((s,c)=>s+c[1],0)/a.length+0.5,a.length]).sort((p,q)=>q[3]-p[3]);
  M.bx=[x0,y0,x1,y1];buildImage();
  if(!M.loaded||force){M.cx=(x0+x1+1)/2;M.cy=(y0+y1+1)/2;fit()}M.loaded=true;
- const it=d.baked.interiors;document.getElementById('intstate').textContent='Интерьеры: '+it.current+' актуальны, '+it.outdated+' с необновлённым шейдером, '+it.broken+' нужно запечь заново'+(it.grey?', '+it.grey+' отладочных (серых)':'')+'.';
+ const it=d.baked.interiors;document.getElementById('intstate').textContent='Интерьеры: '+it.current+' актуальны, '+it.outdated+' с необновлённым шейдером, '+it.broken+' нужно запечь заново'+(it.olddata?', '+it.olddata+' запечены старой версией (нужно перепечь)':'')+(it.grey?', '+it.grey+' отладочных (серых)':'')+'.';
  tip.textContent='—';draw()}catch(e){tip.textContent='Карта: '+e}}
 function buildImage(){const [x0,y0,x1,y1]=M.bx;const W=(x1-x0+1)*9,H=(y1-y0+1)*9;
  const cv=document.createElement('canvas');cv.width=W;cv.height=H;const g=cv.getContext('2d');const im=g.createImageData(W,H);
@@ -349,7 +349,7 @@ function draw(){selSummary();const cv=document.getElementById('map');if(cv.width
   for(let y=y0;y<=y1+1;y++){const p=toScr(0,y)[1];g.moveTo(0,p);g.lineTo(cv.width,p)}g.stroke()}
  for(const r of M.regions){const c=STC[r.state]||'#d04040';rect(g,r.cells,c+'55',c)}
  if(M.sc>=10)for(const k in M.cellInt){const n=intCount(M.cellInt[k]);const [x,y]=k.split(',').map(Number);const [px,py]=toScr(x+0.78,y+0.78);
-  g.beginPath();g.arc(px,py,Math.max(3,M.sc*0.08),0,7);g.fillStyle=n.none+n.broken?'#cfd3d8':(n.outdated?STC.outdated:(n.grey?STC.grey:STC.current));g.fill();g.lineWidth=1;g.strokeStyle='#000';g.stroke()}
+  g.beginPath();g.arc(px,py,Math.max(3,M.sc*0.08),0,7);g.fillStyle=n.none+n.broken?'#cfd3d8':(n.olddata?STC.olddata:(n.outdated?STC.outdated:(n.grey?STC.grey:STC.current)));g.fill();g.lineWidth=1;g.strokeStyle='#000';g.stroke()}
  for(const b of boxes())rect(g,b,'rgba(242,215,78,0.15)','#f2d74e',[6,4]);
  if(M.drag&&M.drag.moved){const a=[Math.min(M.drag.a[0],M.drag.b[0]),Math.min(M.drag.a[1],M.drag.b[1]),Math.max(M.drag.a[0],M.drag.b[0]),Math.max(M.drag.a[1],M.drag.b[1])];rect(g,a,'rgba(242,215,78,0.25)','#fff',[4,3])}
  if(M.sc>=6){g.font=(M.sc>=14?'12px':'10px')+' system-ui';g.textAlign='center';
@@ -359,9 +359,9 @@ function draw(){selSummary();const cv=document.getElementById('map');if(cv.width
    g.fillStyle='rgba(0,0,0,0.6)';g.fillText(n,px+1,py+1);g.fillStyle='#f4f4f4';g.fillText(n,px,py)}}}
 function inBox(c,a){return c[0]>=a[0]&&c[0]<=a[2]&&c[1]>=a[1]&&c[1]<=a[3]}
 // interiors (indices into M.ints) -> counts by state of their shader
-function intCount(idx){const n={all:idx.length,current:0,outdated:0,broken:0,grey:0,none:0};
+function intCount(idx){const n={all:idx.length,current:0,outdated:0,broken:0,grey:0,olddata:0,none:0};
  for(const i of idx){const st=M.states[M.ints[i][1]];n[st&&n[st]!==undefined?st:'none']++}return n}
-function intText(n){return n.all+' (актуальны '+n.current+', не обновлены '+n.outdated+', нужно перезапечь '+n.broken+', отладочных серых '+n.grey+', не запечены '+n.none+')'}
+function intText(n){return n.all+' (актуальны '+n.current+', не обновлены '+n.outdated+', нужно перезапечь '+n.broken+', запечены старой версией '+n.olddata+', отладочных серых '+n.grey+', не запечены '+n.none+')'}
 function selSummary(){const el=document.getElementById('intsel');if(!el)return;const b=boxes();
  if(!M.ints||!b.length){el.textContent=b.length?'':'На карте ничего не выбрано.';return}
  const set=new Set();for(const a of b)for(let x=a[0];x<=a[2];x++)for(let y=a[1];y<=a[3];y++)for(const i of (M.cellInt[x+','+y]||[]))set.add(i);

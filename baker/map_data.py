@@ -8,7 +8,10 @@
   current = the shader matches the current templates; outdated = baked, but
   «Обновить шейдеры» has not been run since the templates changed; broken =
   the shader lacks the bake's numbers, the region has to be baked again;
-  missing = listed, but its shader file is gone.
+  missing = listed, but its shader file is gone.  Interiors also: olddata =
+  the shader is up to date, but the data were baked by an older baker (no
+  lamp shares, baked AO or deep shadow maps), to be baked again; grey = the
+  grey debug bake.
 - The same states for the baked interiors, and where each interior is on
   the map: the exterior cells with a door leading into it (area.py).
 """
@@ -150,7 +153,7 @@ def baked(out_dir):
              "state": _state(os.path.join(sh_dir, shader + ".omwfx"), shader, True)}
         seen[shader] = r
         regions.append(r)
-    interiors = {"current": 0, "outdated": 0, "broken": 0, "grey": 0}
+    interiors = {"current": 0, "outdated": 0, "broken": 0, "grey": 0, "olddata": 0}
     states = {}     # interior shader name -> state
     if os.path.isdir(sh_dir):
         for fn in sorted(os.listdir(sh_dir)):
@@ -167,6 +170,8 @@ def baked(out_dir):
             st = _state(p, name, False)
             if st == "current" and writer.GREY_MARK in head:
                 st = "grey"   # debug bake (all surfaces grey)
+            elif st == "current" and not writer.is_current(p):
+                st = "olddata"   # shader up to date, the baked data older (no lamp shares, AO, deep shadow maps)
             interiors[st] += 1
             states[name] = st
     return {"regions": regions, "interiors": interiors, "states": states}
