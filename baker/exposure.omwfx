@@ -105,13 +105,13 @@ uniform_float uAmountInteriorBright {
     description = "Interiors brighter than uKeyInterior (looking at a lit wall, a fire): how much is compensated. 1 = fully, as the eye adapts to bright light.";
 }
 
-uniform_float uAmountInterior {
-    default = 0.75;
+uniform_float uDarkLimitInterior {
+    default = 2.0;
     min = 0.0;
-    max = 1.0;
-    step = 0.05;
+    max = 8.0;
+    step = 0.25;
     static = true;
-    description = "Interiors darker than uKeyInterior: how much they are brightened (1 = every room equally bright). The eye cannot fully adapt to darkness, dark rooms stay darker.";
+    description = "Interiors darker than uKeyInterior: brightened fully, but by at most this many EV; a room darker than that stays darker by the rest. The eye adapts down to about the edge of colour vision (cones lose sensitivity around 0.03 cd/m2, Krawczyk et al. 2005), about 2 EV below a candle-lit room (1-10 lux, walls ~0.3: 0.1-1 cd/m2); below it, it does not open up further: an unlit room stays dark.";
 }
 
 uniform_float uMinEV {
@@ -289,7 +289,12 @@ fragment adapt(target=igiAdapt, rt1=igiLum, blend=(add, src_alpha, one_minus_src
         if (omw.isInterior)
         {
             diff = log2(uKeyInterior) - avgLog;
-            amount = diff > 0.0 ? uAmountInterior : uAmountInteriorBright;
+            amount = uAmountInteriorBright;
+            if (diff > 0.0)
+            {
+                diff = min(diff, uDarkLimitInterior);
+                amount = 1.0;
+            }
         }
         else
         {

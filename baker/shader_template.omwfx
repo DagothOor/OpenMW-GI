@@ -43,12 +43,12 @@ uniform_vec3 uCellAmbient {
 }
 
 uniform_float uAmbientFloor {
-    default = 0.35;
+    default = 0.1;
     min = 0.0;
     max = 1.0;
     step = 0.05;
     static = false;
-    description = "Least light of a room, as a share of the cell's ambient light (linear), darkened by the baked ambient occlusion: a room whose lamps are all gone (or a corner they do not reach) gets this instead of black. 1 = as bright as the original game's ambient, 0 = physically dark. Where the lamps give more (counted without their shadows, so shadows stay dark), it fades out.";
+    description = "Least light of a room, as a share of the cell's ambient light (linear), darkened by the baked ambient occlusion: a room whose lamps are all gone (or a corner they do not reach) gets this instead of black. 1 = as bright as the original game's ambient, 0 = physically dark. 0.1: in the shadows of a lit room about as much as the light bounced there (Caldera tower, the side of a post away from the lantern: 0.0044 bounced, the floor at 0.35 was 0.0135). Where the lamps give more (counted without their shadows, so shadows stay dark), it fades out.";
 }
 
 uniform_float uLampHue {
