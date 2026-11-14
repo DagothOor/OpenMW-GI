@@ -841,7 +841,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
     vec2 cmaskFiltered(vec2 uv)
     {
         float zc = omw_GetLinearDepth(uv);
-        vec2 px = omw.rcpResolution;
+        vec2 px = 2.0 * omw.rcpResolution;   // the mask is half resolution: 5x5 of its texels, not of screen pixels
         vec2 acc = vec2(0.0);
         float ws = 0.0;
         for (int y = -2; y <= 2; ++y)
