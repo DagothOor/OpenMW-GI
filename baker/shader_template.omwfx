@@ -83,7 +83,7 @@ uniform_float uStrength {
 render_target @CMRT@ {
     width_ratio = 1.0;
     height_ratio = 1.0;
-    internal_format = rgba16f;
+    internal_format = rgba32f;
     source_type = float;
     source_format = rgba;
     min_filter = nearest;
@@ -93,25 +93,213 @@ render_target @CMRT@ {
 
 @SSGIPASS@
 
-fragment cmask(target=@CMRT@, rt1=@RT@) {
+render_target @CMRT@_bk {
+    width_ratio = 0.5;
+    height_ratio = 0.5;
+    internal_format = rgba32f;
+    source_type = float;
+    source_format = rgba;
+    min_filter = nearest;
+    mag_filter = nearest;
+    wrap_s = clamp_to_edge;
+    wrap_t = clamp_to_edge;
+}
+
+fragment bk(target=@CMRT@_bk, rt1=@RT@) {
+    // Baked lamp shadows (deep shadow maps) at half resolution, once per
+    // frame for every pixel of a 2x2 block (the block's top left pixel):
+    // these shadows are soft, a quarter of the pixels carries them.  The
+    // surface normal is applied at full resolution (main pass: the lamps'
+    // light without shadows, from the normal mapped normal of each pixel,
+    // times the share computed here).
+    //   x: share of the baked lamps' light that passes their baked shadows,
+    //      red and green (12 bits each, igiPack)
+    //   y: the same for blue; share of the near lamps (within 2 radii,
+    //      where the screen space shadows apply) in the light that passes
+    //   z, w: one bit per lamp 0..23, 24..47: 0 = fully shadowed here
+    //      (the mask pass casts no screen ray towards it)
+@COMMON@
+    void main()
+    {
+        omw_FragColor = vec4(IGI_PACK_LIT, IGI_PACK_LIT_NOFAR, IGI_BITS_ALL, IGI_BITS_ALL);
+#if IGI_DEEP
+        if (abs(uProfile - 1.0) < 0.5 || abs(uProfile - 6.0) < 0.5 || abs(uProfile - 7.0) < 0.5)
+            return;   // measurements: no baked lamps, pass-through, old shadows (main pass)
+        vec2 uv = (2.0 * floor(gl_FragCoord.xy) + 0.5) * omw.rcpResolution;
+        if (omw_GetDepth(uv) >= 0.999999)
+            return;
+        vec3 N = omw_GetNormalsWorldSpace(uv);
+        if (dot(N, N) < 0.04)
+            return;
+        N = normalize(N);
+        vec3 P = omw_GetWorldPosFromUV(uv);
+        vec3 hueAmb = ambientHue();
+        float hueK = clamp(uLampHue, 0.0, 1.0);
+        const vec3 LWl = vec3(0.2126, 0.7152, 0.0722);
+        reachFetch(P, N);
+        // unshadowed light of the baked lamps here (no texture reads): the
+        // reference for skipping weak lamps below
+        float wLamps = 0.0;
+        for (int k = 0; k < NLAMP; ++k)
+        {
+            if (!lampReaches(k))
+                continue;
+            vec3 lvw = LAMP_POS[k].xyz - P;
+            float dw2 = dot(lvw, lvw);
+            float csw = dot(N, lvw) * inversesqrt(max(dw2, 1e-6));
+            if (csw > 0.0)
+                wLamps += dot(LAMP_COL[k].rgb, LWl) * csw / max(dw2, 1.0);
+        }
+        vec3 uAll = vec3(0.0);    // light without the baked shadows
+        vec3 sAll = vec3(0.0);    // with them
+        vec3 dSkip = vec3(0.0);
+        float dUns = 0.0, dSha = 0.0, yNear = 0.0;
+        float bits0 = IGI_BITS_ALL, bits1 = IGI_BITS_ALL;
+        for (int k = 0; k < NLAMP; ++k)
+        {
+            // lamps that cannot reach this place (other rooms, other
+            // floors: baker.reach_volumes) are skipped without a lookup
+            if (!lampReaches(k))
+                continue;
+            vec3 lp = LAMP_POS[k].xyz;
+            float r = LAMP_POS[k].w;
+            vec3 lv = lp - P;
+            float d = length(lv);
+            float cs = dot(N, lv / max(d, 1e-3));
+            if (cs <= 0.0)
+                continue;
+            float m = omw_Texture2D(@RT@, vec2((float(k) + 0.5) / 128.0, 0.75)).r;
+            vec3 dl = towardsHue(LAMP_COL[k].rgb, hueAmb, hueK * (1.0 - exp(-d / max(uLampHueRadius * r, 1.0))))
+                    * (m * cs / max(d * d, 1.0));
+            // A lamp giving under 1% of the baked lamps' light here is not
+            // shadow-tested: its light gets the average visibility of the
+            // tested ones (Caldera Governor's Hall, 34 lamps: 6.7 tested
+            // per pixel, 3.5% of the light estimated).  Its bit stays 1.
+            float wk = dot(LAMP_COL[k].rgb, LWl) * cs / max(d * d, 1.0);
+            if (wk < 0.01 * wLamps)
+            {
+                dSkip += dl;
+                continue;
+            }
+            // under 5% of the light here: the nearest texel instead of the
+            // bilinear four (2 reads instead of 8); not seen on a weak lamp
+            float vb = wk < 0.05 * wLamps ? deepVisibilityNearest(float(k), lp, P, N)
+                                          : deepVisibility(float(k), lp, P, N);
+            uAll += dl;
+            sAll += dl * vb;
+            dUns += dot(dl, LWl);
+            dSha += dot(dl, LWl) * vb;
+            if (d < 2.0 * r)
+                yNear += dot(dl, LWl) * vb;
+            if (vb < 0.02 && k < 48)
+            {
+                if (k < 24)
+                    bits0 -= exp2(float(k));
+                else
+                    bits1 -= exp2(float(k - 24));
+            }
+        }
+        float vAvg = dUns > 1e-12 ? clamp(dSha / dUns, 0.0, 1.0) : 1.0;
+        uAll += dSkip;
+        sAll += dSkip * vAvg;
+        vec3 V = vec3(uAll.r > 1e-12 ? sAll.r / uAll.r : 1.0,
+                      uAll.g > 1e-12 ? sAll.g / uAll.g : 1.0,
+                      uAll.b > 1e-12 ? sAll.b / uAll.b : 1.0);
+        float ySha = dSha + dot(dSkip, LWl) * vAvg;
+        float wN = ySha > 1e-12 ? clamp(yNear / ySha, 0.0, 1.0) : 0.0;
+        omw_FragColor = vec4(igiPack(V.r, V.g), igiPack(V.b, wN), bits0, bits1);
+#endif
+    }
+}
+
+fragment cmask(target=@CMRT@, rt1=@RT@, rt2=@CMRT@_bk) {
     // Screen space shadows, step positions jittered per pixel; the main pass
     // filters them (cmaskFiltered).  Full resolution: these shadows also
     // sharpen the soft baked ones (half resolution was tried, 14.11: too
     // noisy and soft).  x: share of the light of lights not
     // known at bake time that reaches the pixel, y: the same for the baked
-    // lamps (their baked shadow maps are applied in the main pass).
+    // lamps (their baked shadows: bake pass).  z, w: the bake pass's shares
+    // brought to this pixel (bkUpsample), packed as there.
 @COMMON@
+    // the bake pass's flags of the 4 texels around (lamps 0..47), ORed:
+    // a ray is cast if any of them sees the lamp (no lost shadow at a
+    // shadow's edge)
+    vec2 gBits[4];
+    bool lampOpen(int k)
+    {
+        if (k >= 48)
+            return true;
+        float fk = float(k);
+        for (int j = 0; j < 4; ++j)
+        {
+            float v = k < 24 ? gBits[j].x : gBits[j].y;
+            if (igiBit(v, k < 24 ? fk : fk - 24.0))
+                return true;
+        }
+        return false;
+    }
+
+    // the bake pass's texels around this pixel: bilinear, each weighted by
+    // how well its sample (the top left pixel of its 2x2 block) matches this
+    // pixel in depth and normal; none matching: the best one
+    vec2 bkUpsample(vec2 uv, vec3 N)
+    {
+        float zc = omw_GetLinearDepth(uv);
+        vec2 hr = floor(omw.resolution * 0.5);
+        vec2 p = floor(gl_FragCoord.xy);
+        vec2 q = p * 0.5;
+        vec2 b = floor(q);
+        vec2 f = q - b;
+        vec4 acc = vec4(0.0);
+        float ws = 0.0;
+        vec4 best = vec4(1.0, 1.0, 1.0, 0.0);
+        float bestS = -1.0;
+        for (int j = 0; j < 4; ++j)
+        {
+            vec2 o = vec2(float(j - (j / 2) * 2), float(j / 2));
+            vec2 h = clamp(b + o, vec2(0.0), hr - 1.0);
+            vec4 t = omw_Texture2D(@CMRT@_bk, (h + 0.5) / hr);
+            gBits[j] = t.zw;
+            vec2 us = (2.0 * h + 0.5) * omw.rcpResolution;
+            float z = omw_GetLinearDepth(us);
+            vec3 Ns = omw_GetNormalsWorldSpace(us);
+            float ns = dot(Ns, Ns) > 0.04 ? max(dot(normalize(Ns), N), 0.0) : 0.0;
+            float sim = max(1.0 - abs(z - zc) / (0.01 * zc + 2.0), 0.0) * ns * ns * ns * ns;
+            vec2 rg = igiUnpack(t.x);
+            vec2 bw = igiUnpack(t.y);
+            vec4 v = vec4(rg, bw);
+            float w = mix(1.0 - f.x, f.x, o.x) * mix(1.0 - f.y, f.y, o.y) * sim;
+            acc += w * v;
+            ws += w;
+            if (sim > bestS)
+            {
+                bestS = sim;
+                best = v;
+            }
+        }
+        vec4 r = ws > 1e-4 ? acc / ws : best;
+        return vec2(igiPack(r.x, r.y), igiPack(r.z, r.w));
+    }
+
     void main()
     {
-        omw_FragColor = vec4(1.0);
-        if (abs(uProfile - 3.0) < 0.5 || abs(uProfile - 6.0) < 0.5)
-            return;   // measurement: without the screen shadow masks
+        omw_FragColor = vec4(1.0, 1.0, IGI_PACK_LIT, IGI_PACK_LIT_NOFAR);
+        if (abs(uProfile - 6.0) < 0.5)
+            return;   // measurement: the frame passed through
         if (omw_GetDepth(omw_TexCoord) >= 0.999999)
             return;
         vec3 N = omw_GetNormalsWorldSpace(omw_TexCoord);
         if (dot(N, N) < 0.04)
             return;
         N = normalize(N);
+        for (int j = 0; j < 4; ++j)
+            gBits[j] = vec2(IGI_BITS_ALL);
+#if IGI_DEEP
+        vec2 shares = bkUpsample(omw_TexCoord, N);
+        omw_FragColor.zw = shares;
+#endif
+        if (abs(uProfile - 3.0) < 0.5)
+            return;   // measurement: without the screen space shadows
         vec3 P = omw_GetWorldPosFromUV(omw_TexCoord);
         float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         float rot = fract(jit * 7.2360680 + 0.5);
@@ -139,11 +327,6 @@ fragment cmask(target=@CMRT@, rt1=@RT@) {
             c0 += li * contactShadow(P, N, l, min(uContactLength, d - 16.0), rot, jit, IGI_LAMP_THICK, IGI_LAMP_SIZE / max(d, 1.0));
         }
         float t1 = 0.0, c1 = 0.0;
-        // baked visibility of the first two lamps within 2 radii (lamp index
-        // order), handed to the main pass in z, w: it reads them instead of
-        // looking the deep shadow map up a second time
-        vec2 vbOut = vec2(1.0);
-        int n2 = 0;
         reachFetch(P, N);
         for (int k = 0; k < NLAMP; ++k)
         {
@@ -159,26 +342,28 @@ fragment cmask(target=@CMRT@, rt1=@RT@) {
                 continue;
             float li = dot(LAMP_COL[k].rgb, LWm) * cs / max(d * d, 1.0);
 #if IGI_DEEP
-            // the baked flame visibility first: where the lamp is fully
-            // shadowed by static geometry the screen ray is not needed;
-            // elsewhere the lamp counts with the light it really gives
+            // fully shadowed by static geometry (bake pass): no screen ray;
+            // lamps 48 and on: the nearest texel of the deep shadow map
             if (abs(uProfile - 7.0) >= 0.5)
             {
-                float vb = deepVisibility(float(k), lp, P, N);
-                if (n2 == 0)
-                    vbOut.x = vb;
-                else if (n2 == 1)
-                    vbOut.y = vb;
-                n2 += 1;
-                if (vb < 0.02)
-                    continue;
-                li *= vb;
+                if (k < 48)
+                {
+                    if (!lampOpen(k))
+                        continue;
+                }
+                else
+                {
+                    float vb = deepVisibilityNearest(float(k), lp, P, N);
+                    if (vb < 0.02)
+                        continue;
+                    li *= vb;
+                }
             }
 #endif
             t1 += li;
             c1 += li * contactShadow(P, N, l, min(uContactLength, d - max(3.0 * LAMP_COL[k].w, 12.0)), rot, jit, IGI_LAMP_THICK, (LAMP_COL[k].w > 0.0 ? LAMP_COL[k].w : IGI_LAMP_SIZE) / max(d, 1.0));
         }
-        omw_FragColor = vec4(t0 > 1e-9 ? c0 / t0 : 1.0, t1 > 1e-9 ? c1 / t1 : 1.0, vbOut);
+        omw_FragColor.xy = vec2(t0 > 1e-9 ? c0 / t0 : 1.0, t1 > 1e-9 ? c1 / t1 : 1.0);
     }
 }
 
@@ -228,6 +413,26 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
     const int NLAMP = @NLAMP@;
     const vec4 LAMP_POS[NLAMP] = vec4[NLAMP](@LAMP_POS@);
     const vec4 LAMP_COL[NLAMP] = vec4[NLAMP](@LAMP_COL@);
+
+    // two values in [0, 1], 12 bits each, in one 32 bit float (exact:
+    // integers below 2^24); the bake pass hands its shares on with it
+    #define IGI_PACK_LIT 16777215.0         // igiPack(1, 1)
+    #define IGI_PACK_LIT_NOFAR 16773120.0   // igiPack(1, 0)
+    #define IGI_BITS_ALL 16777215.0         // 24 bits set
+    float igiPack(float a, float b)
+    {
+        return floor(clamp(a, 0.0, 1.0) * 4095.0 + 0.5) * 4096.0 + floor(clamp(b, 0.0, 1.0) * 4095.0 + 0.5);
+    }
+    vec2 igiUnpack(float p)
+    {
+        float hi = floor(p / 4096.0);
+        return vec2(hi, p - hi * 4096.0) / 4095.0;
+    }
+    // bit b (0..23) of a float holding an integer below 2^24
+    bool igiBit(float v, float b)
+    {
+        return mod(floor(v / exp2(b)), 2.0) > 0.5;
+    }
 
     float quickstep(float x)
     {
@@ -942,7 +1147,16 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             N = dot(Ng, N) < 0.0 ? -Ng : Ng;
         }
         vec2 cm = cmaskFiltered(uv);   // x: lights not baked, y: baked lamps (screen space shadows)
-        vec2 vbStored = omw_Texture2D(@CMRT@, uv).zw;   // baked visibility of the first two lamps within 2 radii (mask pass)
+        // baked lamp shadows (bake pass, half resolution, brought to this
+        // pixel by the mask pass): share of the light passing them (rgb),
+        // share of the near lamps in it (w)
+        vec4 bkS = vec4(1.0, 1.0, 1.0, 0.0);
+#if IGI_DEEP
+        {
+            vec2 pk = omw_Texture2D(@CMRT@, uv).zw;
+            bkS = vec4(igiUnpack(pk.x), igiUnpack(pk.y));
+        }
+#endif
         vec4 gi = giFiltered(uv);      // near field: rgb light, a occlusion
 
         float fog = omw_EstimateFogCoverageFromUV(uv);
@@ -997,7 +1211,6 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         vec3 lEngC = pow(max(omw.ambientColor.rgb, vec3(0.0)), vec3(2.2)) + lExt;
         vec3 dirC = vec3(0.0);
         float mDbg = -1.0;        // RT texel of lamp 0 (debug)
-        int n2 = 0;               // lamps within 2 radii so far (order of the mask pass)
         vec4 frDbg = vec4(0.0);   // RT texel of dynamic light 0 (debug)
                 // noise tied to the surface, not to the screen (a screen pattern swims
         // over the scene when the camera moves)
@@ -1046,26 +1259,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         }
         reachFetch(P, N);
 #if IGI_DEEP
-        // unshadowed light of the baked lamps here (no texture reads): the
-        // reference for skipping weak lamps below
-        const vec3 LWl = vec3(0.2126, 0.7152, 0.0722);
-        float wLamps = 0.0;
-        for (int k = 0; k < NLAMP; ++k)
-        {
-            if (noLamps || oldSh)
-                break;
-            if (!lampReaches(k))
-                continue;
-            vec3 lvw = LAMP_POS[k].xyz - P;
-            float dw2 = dot(lvw, lvw);
-            float csw = dot(N, lvw) * inversesqrt(max(dw2, 1e-6));
-            if (csw > 0.0)
-                wLamps += dot(LAMP_COL[k].rgb, LWl) * csw / max(dw2, 1.0);
-        }
-        vec3 dSkip = vec3(0.0);
-        vec3 dirCSkip = vec3(0.0);
-        float dUns = 0.0;
-        float dSha = 0.0;
+        vec3 dUnsh = vec3(0.0);   // baked lamps without their baked shadows (bake pass applies them)
+        vec3 dirCU = vec3(0.0);
 #endif
         for (int k = 0; k < NLAMP; ++k)
         {
@@ -1083,13 +1278,6 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             float cs = dot(N, l);
             if (cs <= 0.0)
                 continue;
-            // the same order as the mask pass: the n-th lamp within 2 radii
-            int s2 = -1;
-            if (d < 2.0 * r)
-            {
-                s2 = n2;
-                n2 += 1;
-            }
             float m = omw_Texture2D(@RT@, vec2((float(k) + 0.5) / 128.0, 0.75)).r;
             if (k == 0)
                 mDbg = m;
@@ -1099,41 +1287,11 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
 #if IGI_DEEP
             if (!oldSh)
             {
-            // A lamp giving under 1% of the baked lamps' light here is not
-            // shadow-tested: its light is added later with the average
-            // visibility of the tested ones.  Caldera Governor's Hall, 34
-            // lamps: on average 6.7 tested per pixel, 3.5% of the light
-            // estimated (measured on the baked scene).
-            if (dot(LAMP_COL[k].rgb, LWl) * cs / max(d * d, 1.0) < 0.01 * wLamps)
-            {
-                dSkip += dl * cs;
-                dirCSkip += dl * 0.5;
+                // the shadows: bake pass (half resolution) and screen
+                // space (mask pass), applied to the sum below
+                dUnsh += dl * cs;
+                dirCU += dl * 0.5;
                 continue;
-            }
-            dUns += dot(dl, LWl) * cs;
-            {
-                // baked flame visibility at any distance (deep shadow map);
-                // within 2 radii the screen space shadow refines it (NPCs,
-                // carried things, the foot of a shadow): one mask, min
-                // Under 5% of the light here: the nearest texel instead of
-                // the bilinear four (2 reads instead of 8); the bilinear
-                // filtering of a weak lamp's shadow edge is not seen.
-                // Governor's Hall: bilinear lamps 13.8 -> 3.4 per pixel,
-                // the direct light differs by 1.5% on average.
-                // the first two lamps within 2 radii: computed by the mask pass
-                // already (same P, N; not in the grey debug view, whose
-                // normal differs)
-                float wk = dot(LAMP_COL[k].rgb, LWl) * cs / max(d * d, 1.0);
-                float vb;
-                if (s2 == 0 && uDebug < 14.5)
-                    vb = vbStored.x;
-                else if (s2 == 1 && uDebug < 14.5)
-                    vb = vbStored.y;
-                else
-                    vb = wk < 0.05 * wLamps ? deepVisibilityNearest(float(k), lp, P, N)
-                                            : deepVisibility(float(k), lp, P, N);
-                dl *= d < 2.0 * r ? min(cm.y, vb) : vb;
-            }
             }
             else
 #endif
@@ -1151,17 +1309,17 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             }
             else
                 dl *= lampVisibilityPCF(float(k), lp, P, N, rnd);
-#if IGI_DEEP
-            dSha += dot(dl, LWl) * cs;
-#endif
             dMap += dl * cs;
             dirC += dl * 0.5;
         }
 #if IGI_DEEP
         {
-            float vAvg = dUns > 1e-12 ? clamp(dSha / dUns, 0.0, 1.0) : 1.0;
-            dMap += dSkip * vAvg;
-            dirC += dirCSkip * vAvg;
+            // baked shadows (rgb share), the screen space ones on the near
+            // lamps' part only (one mask: the bake pass's share of near
+            // lamps, cm.y = filtered screen space shadow of the mask pass)
+            vec3 vis = bkS.rgb * (1.0 - bkS.a + bkS.a * cm.y);
+            dMap += dUnsh * vis;
+            dirC += dirCU * vis;
         }
 #endif
         lEng = max(lEng, vec3(1e-4));
@@ -1390,7 +1548,7 @@ technique {
     description = "Baked physical interior lighting: @CELL@";
     author = "InteriorGI";
     version = "0.6";
-    passes = flick, cmask, zd2, zd3, zd4, zpk, ssgi, gbx, gby, main, out;
+    passes = flick, bk, cmask, zd2, zd3, zd4, zpk, ssgi, gbx, gby, main, out;
     pass_normals = true;
     pass_lights = true;
     dynamic = true;
