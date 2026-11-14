@@ -139,6 +139,11 @@ fragment cmask(target=@CMRT@, rt1=@RT@) {
             c0 += li * contactShadow(P, N, l, min(uContactLength, d - 16.0), rot, jit, IGI_LAMP_THICK, IGI_LAMP_SIZE / max(d, 1.0));
         }
         float t1 = 0.0, c1 = 0.0;
+        // baked visibility of the first two lamps within 2 radii (lamp index
+        // order), handed to the main pass in z, w: it reads them instead of
+        // looking the deep shadow map up a second time
+        vec2 vbOut = vec2(1.0);
+        int n2 = 0;
         reachFetch(P, N);
         for (int k = 0; k < NLAMP; ++k)
         {
@@ -160,6 +165,11 @@ fragment cmask(target=@CMRT@, rt1=@RT@) {
             if (abs(uProfile - 7.0) >= 0.5)
             {
                 float vb = deepVisibility(float(k), lp, P, N);
+                if (n2 == 0)
+                    vbOut.x = vb;
+                else if (n2 == 1)
+                    vbOut.y = vb;
+                n2 += 1;
                 if (vb < 0.02)
                     continue;
                 li *= vb;
@@ -168,11 +178,11 @@ fragment cmask(target=@CMRT@, rt1=@RT@) {
             t1 += li;
             c1 += li * contactShadow(P, N, l, min(uContactLength, d - max(3.0 * LAMP_COL[k].w, 12.0)), rot, jit, IGI_LAMP_THICK, (LAMP_COL[k].w > 0.0 ? LAMP_COL[k].w : IGI_LAMP_SIZE) / max(d, 1.0));
         }
-        omw_FragColor = vec4(t0 > 1e-9 ? c0 / t0 : 1.0, t1 > 1e-9 ? c1 / t1 : 1.0, 1.0, 1.0);
+        omw_FragColor = vec4(t0 > 1e-9 ? c0 / t0 : 1.0, t1 > 1e-9 ? c1 / t1 : 1.0, vbOut);
     }
 }
 
-fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
+fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi, rt4=@CMRT@_zp) {
     // Interior GI for "@CELL@" (generated, do not edit by hand)
     //
     // The InteriorGI core shaders draw  pixel = (albedo * L_eng)^(1/2.2)
@@ -859,24 +869,40 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
     }
 
     // near field light (ssgi pass), filtered like the mask: rgb irradiance, a occlusion
+    // near field light (ssgi pass, half resolution, already denoised 9x9 by
+    // gbx/gby): upsampled bilinearly from its 4 nearest texels, each
+    // weighted by how close its depth (half resolution depth, same grid) is
+    // to this pixel's.  Was a second 5x5 filter (50 reads) on top of the
+    // denoiser: double work, extra blur.
     vec4 giFiltered(vec2 uv)
     {
         float zc = omw_GetLinearDepth(uv);
-        vec2 px = omw.rcpResolution;
+        vec2 hr = floor(omw.resolution * 0.5);
+        vec2 q = uv * hr - 0.5;
+        vec2 b = floor(q);
+        vec2 f = q - b;
         vec4 acc = vec4(0.0);
         float ws = 0.0;
-        for (int y = -2; y <= 2; ++y)
+        vec4 best = vec4(0.0, 0.0, 0.0, 1.0);
+        float bestD = 1e30;
+        for (int j = 0; j < 4; ++j)
         {
-            for (int x = -2; x <= 2; ++x)
+            vec2 o = vec2(float(j - (j / 2) * 2), float(j / 2));
+            vec2 u = (clamp(b + o, vec2(0.0), hr - 1.0) + 0.5) / hr;
+            float z = omw_Texture2D(@CMRT@_zp, u).r;
+            vec4 g = omw_Texture2D(@CMRT@_gi, u);
+            float dz = abs(z - zc);
+            float w = mix(1.0 - f.x, f.x, o.x) * mix(1.0 - f.y, f.y, o.y)
+                    * max(1.0 - dz / (0.01 * zc + 2.0), 0.0);
+            acc += w * g;
+            ws += w;
+            if (dz < bestD)
             {
-                vec2 u = uv + vec2(float(x), float(y)) * px;
-                float z = omw_GetLinearDepth(u);
-                float w = max(1.0 - abs(z - zc) / (0.01 * zc + 2.0), 0.0);
-                acc += w * omw_Texture2D(@CMRT@_gi, u);
-                ws += w;
+                bestD = dz;
+                best = g;
             }
         }
-        return ws > 1e-4 ? acc / ws : vec4(0.0, 0.0, 0.0, 1.0);
+        return ws > 1e-4 ? acc / ws : best;   // none on this surface: the nearest in depth
     }
 
     void main()
@@ -916,6 +942,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             N = dot(Ng, N) < 0.0 ? -Ng : Ng;
         }
         vec2 cm = cmaskFiltered(uv);   // x: lights not baked, y: baked lamps (screen space shadows)
+        vec2 vbStored = omw_Texture2D(@CMRT@, uv).zw;   // baked visibility of the first two lamps within 2 radii (mask pass)
         vec4 gi = giFiltered(uv);      // near field: rgb light, a occlusion
 
         float fog = omw_EstimateFogCoverageFromUV(uv);
@@ -970,6 +997,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         vec3 lEngC = pow(max(omw.ambientColor.rgb, vec3(0.0)), vec3(2.2)) + lExt;
         vec3 dirC = vec3(0.0);
         float mDbg = -1.0;        // RT texel of lamp 0 (debug)
+        int n2 = 0;               // lamps within 2 radii so far (order of the mask pass)
         vec4 frDbg = vec4(0.0);   // RT texel of dynamic light 0 (debug)
                 // noise tied to the surface, not to the screen (a screen pattern swims
         // over the scene when the camera moves)
@@ -1055,6 +1083,13 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             float cs = dot(N, l);
             if (cs <= 0.0)
                 continue;
+            // the same order as the mask pass: the n-th lamp within 2 radii
+            int s2 = -1;
+            if (d < 2.0 * r)
+            {
+                s2 = n2;
+                n2 += 1;
+            }
             float m = omw_Texture2D(@RT@, vec2((float(k) + 0.5) / 128.0, 0.75)).r;
             if (k == 0)
                 mDbg = m;
@@ -1085,9 +1120,18 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                 // filtering of a weak lamp's shadow edge is not seen.
                 // Governor's Hall: bilinear lamps 13.8 -> 3.4 per pixel,
                 // the direct light differs by 1.5% on average.
+                // the first two lamps within 2 radii: computed by the mask pass
+                // already (same P, N; not in the grey debug view, whose
+                // normal differs)
                 float wk = dot(LAMP_COL[k].rgb, LWl) * cs / max(d * d, 1.0);
-                float vb = wk < 0.05 * wLamps ? deepVisibilityNearest(float(k), lp, P, N)
-                                              : deepVisibility(float(k), lp, P, N);
+                float vb;
+                if (s2 == 0 && uDebug < 14.5)
+                    vb = vbStored.x;
+                else if (s2 == 1 && uDebug < 14.5)
+                    vb = vbStored.y;
+                else
+                    vb = wk < 0.05 * wLamps ? deepVisibilityNearest(float(k), lp, P, N)
+                                            : deepVisibility(float(k), lp, P, N);
                 dl *= d < 2.0 * r ? min(cm.y, vb) : vb;
             }
             }
