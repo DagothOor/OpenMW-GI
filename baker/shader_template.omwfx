@@ -81,9 +81,6 @@ uniform_float uStrength {
 @FLICKPASS@
 
 render_target @CMRT@ {
-    // half resolution: one screen space shadow ray per 2x2 pixels; the main
-    // pass filters it with the full resolution depth (cmaskFiltered).
-    // Governor's Hall, 1440p: the mask pass took 5.3 ms of 18.
     width_ratio = 0.5;
     height_ratio = 0.5;
     internal_format = rgba16f;
@@ -98,7 +95,9 @@ render_target @CMRT@ {
 
 fragment cmask(target=@CMRT@, rt1=@RT@) {
     // Screen space shadows, step positions jittered per pixel; the main pass
-    // filters them (cmaskFiltered).  x: share of the light of lights not
+    // filters them (cmaskFiltered).  Half resolution (render target above:
+    // one ray per 2x2 pixels, filtered with the full resolution depth);
+    // Governor's Hall, 1440p: the mask pass took 5.3 ms of 18.  x: share of the light of lights not
     // known at bake time that reaches the pixel, y: the same for the baked
     // lamps (their baked shadow maps are applied in the main pass).
 @COMMON@
