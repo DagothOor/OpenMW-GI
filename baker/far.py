@@ -332,11 +332,16 @@ FAR_RT = """render_target @CMRT@_far {
 
 def variant(base, cells):
     """base shader text + the far pass over the given pieces [(name, const)]"""
-    m = re.search(r"fragment main\(target=(\w+)_fin, rt1=(\w+), rt2=(\w+)_gi\)", base)
+    m = re.search(r"fragment main\(target=(\w+)_fin, rt1=(\w+), rt2=(\w+)_gi(, rt3=\w+_zp)?\)", base)
     if not m:
         raise ValueError("far: main pass of the base shader not found")
     cm = m.group(1)
-    t = base.replace(m.group(0), f"fragment main(target={cm}_fin, rt1={m.group(2)}, rt2={cm}_gi, rt3={cm}_far)")
+    # the far target after the existing ones (rt3 = half resolution depth
+    # since 14.11: the screen GI is upsampled with it)
+    if m.group(4):
+        t = base.replace(m.group(0), f"fragment main(target={cm}_fin, rt1={m.group(2)}, rt2={cm}_gi, rt3={cm}_zp, rt4={cm}_far)")
+    else:
+        t = base.replace(m.group(0), f"fragment main(target={cm}_fin, rt1={m.group(2)}, rt2={cm}_gi, rt3={cm}_far)")
     t = t.replace("#define IGI_FAR 0", "#define IGI_FAR 1")
     t = re.sub(r"passes = (.*?), main, out;", r"passes = \1, igifar, main, out;", t)
     smp = []
