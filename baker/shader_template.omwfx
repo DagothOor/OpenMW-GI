@@ -48,7 +48,7 @@ uniform_float uAmbientFloor {
     max = 1.0;
     step = 0.05;
     static = false;
-    description = "Least light of a room, as a share of the cell's ambient light (linear), darkened by the baked ambient occlusion: a room whose lamps are all gone (or a corner they do not reach) gets this instead of black. 1 = as bright as the original game's ambient, 0 = physically dark. Where the lamps give more, it fades out.";
+    description = "Least light of a room, as a share of the cell's ambient light (linear), darkened by the baked ambient occlusion: a room whose lamps are all gone (or a corner they do not reach) gets this instead of black. 1 = as bright as the original game's ambient, 0 = physically dark. Where the lamps give more (counted without their shadows, so shadows stay dark), it fades out.";
 }
 
 uniform_float uLampHue {
@@ -898,6 +898,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         vec3 lEng = pow(max(omw.ambientColor.rgb, vec3(0.0)), vec3(2.2)) + lExt;
         vec3 dPhys = vec3(0.0);   // lights not known at bake time
         vec3 dMap = vec3(0.0);    // baked lamps, shadow maps per pixel
+        float yUnsh = 0.0;        // baked lamps without their shadows (luminance): how lit the place is
         // the same lights without the cosine of the (normal mapped) surface:
         // only for the colour of the correction, see `factor` below
         vec3 lEngC = pow(max(omw.ambientColor.rgb, vec3(0.0)), vec3(2.2)) + lExt;
@@ -986,6 +987,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
                 mDbg = m;
             vec3 dl = towardsHue(LAMP_COL[k].rgb, hueAmb, hueK * (1.0 - exp(-d / max(uLampHueRadius * r, 1.0))))
                     * (m / max(d * d, 1.0));
+            yUnsh += dot(dl, vec3(0.2126, 0.7152, 0.0722)) * cs;
 #if IGI_DEEP
             if (!oldSh)
             {
@@ -1093,8 +1095,12 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         float yFloor = 0.0;   // luminance the floor adds (readout)
         // floor (uAmbientFloor): a share of the cell's ambient with the
         // baked and the screen ambient occlusion (bakes before the baked
-        // one: the screen AO only), fading
-        // out as the baked light grows past it
+        // one: the screen AO only), fading out as the light of the place
+        // grows past it.  The light of the place counts the lamps without
+        // their shadows: a lamp's shadow in a lit room stays dark, only a
+        // room (or a corner) the lamps do not reach gets the floor.
+        // Moonmoth fort, shadow on the ceiling: with the shadowed light the
+        // floor was 3x all the light there and filled the shadow.
         {
 #if IGI_AO
             // baked AO (static geometry) and the screen AO (also NPCs,
@@ -1106,7 +1112,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
 #endif
             vec3 eF = uAmbientFloor * pow(max(omw.ambientColor.rgb, vec3(0.0)), vec3(2.2)) * aoF;
             float yF = dot(eF, vec3(0.2126, 0.7152, 0.0722));
-            float yE0 = dot(E, vec3(0.2126, 0.7152, 0.0722));
+            float yE0 = dot(E, vec3(0.2126, 0.7152, 0.0722))
+                      + max(yUnsh - dot(dMap, vec3(0.2126, 0.7152, 0.0722)), 0.0) * exp2(uExposure);
             if (yF > 0.0)
             {
                 yFloor = yF * yF / (yF + yE0);
