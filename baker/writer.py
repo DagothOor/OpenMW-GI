@@ -134,7 +134,7 @@ def pack_volumes(res):
             leng[..., 0, :], leng[..., 1, :], leng[..., 2, :]]
     # optional volumes of newer bakes: share = which lamps the bounced light
     # comes from (baker.pack_share), ao = baked ambient occlusion (baker.probe_ao)
-    extra = [k for k in ("share", "ao") if k in res]
+    extra = [k for k in ("share", "ao", "reach0", "reach1", "reach2") if k in res]
     vols += [res[k] for k in extra]
     ind, out, info = pack_bricks(vols, valid, filled, res["vis"], state_vol=4)
     # pack_bricks returns the volumes in order, then vis
@@ -294,14 +294,18 @@ def write_flicker_shader(out_dir):
 
 
 def set_share(text):
-    """#define IGI_SHARE / IGI_AO 1 when the shader has the igiShare / igiAO
-    sampler (bakes since 07.11.2026: per-lamp share of the bounced light,
-    baked ambient occlusion; older bakes: 0)"""
+    """#define IGI_SHARE / IGI_AO / IGI_DEEP 1 when the shader has the igiShare /
+    igiAO / igiDeep sampler (bakes since 07.11.2026: per-lamp share of the
+    bounced light, baked ambient occlusion, deep shadow maps; older bakes:
+    0); IGI_REACH = number of igiReach volumes (14.11.2026)"""
     for define, smp in (("IGI_SHARE", "igiShare"), ("IGI_AO", "igiAO"), ("IGI_DEEP", "igiDeep")):
         on = re.search(r"^sampler_[23]d " + smp + r" \{", text, re.M) is not None
         # every copy (the main pass and the mask pass)
         text = re.sub(r"^(\s*)#define " + define + r" \d+", r"\g<1>#define " + define + " " + ("1" if on else "0"),
                       text, flags=re.M)
+    # IGI_REACH = number of lamp reach volumes (igiReach0..2, baker.reach_volumes)
+    nr = sum(1 for j in range(3) if re.search(r"^sampler_3d igiReach%d \{" % j, text, re.M))
+    text = re.sub(r"^(\s*)#define IGI_REACH \d+", r"\g<1>#define IGI_REACH %d" % nr, text, flags=re.M)
     return text
 
 
@@ -345,6 +349,9 @@ def write_cell(out_dir, cell_name, res, lights=(), light_int=None, grey=False):
         add_sampler("igiShare", f"{name}_share.dds", info["extra"]["share"])
     if "ao" in info["extra"]:
         add_sampler("igiAO", f"{name}_ao.dds", info["extra"]["ao"])
+    for j in range(3):
+        if f"reach{j}" in info["extra"]:
+            add_sampler(f"igiReach{j}", f"{name}_reach{j}.dds", info["extra"][f"reach{j}"])
     smaps = res.get("shadow_maps", np.zeros((0, 1, 1), np.float32))
     simg, sres, scols = pack_shadow_maps(smaps)
     write_dds_2d_rgba16f(os.path.join(tex_dir, f"{name}_shadow.dds"), simg)
@@ -416,7 +423,8 @@ def is_current(shader_path):
     """True if a cell shader exists, was made with the current lighting model
     and has all baked data the shader uses now.  Interior data added since:
     the per-probe lamp shares (igiShare, 07.11.2026); bakes before it, and
-    before the NIF root fix of the same day, are baked again."""
+    before the NIF root fix of the same day, are baked again.  Since then:
+    baked AO, deep shadow maps (08.11), lamp reach per probe (14.11)."""
     try:
         with open(shader_path, encoding="utf-8") as f:
             s = f.read()
@@ -425,7 +433,8 @@ def is_current(shader_path):
     if GREY_MARK in s:
         return False   # grey debug bake: a normal bake replaces it
     return f'version = "{MODEL_VERSION}";' in s and "sampler_3d igiShare {" in s and "sampler_3d igiAO {" in s \
-        and ("sampler_2d igiDeep {" in s or "const int NLAMP = 0;" in s)
+        and ("sampler_2d igiDeep {" in s or "const int NLAMP = 0;" in s) \
+        and ("sampler_3d igiReach0 {" in s or "const int NLAMP = 0;" in s)
 
 
 def write_cells(out_dir, mapping):

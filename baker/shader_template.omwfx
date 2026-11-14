@@ -140,8 +140,11 @@ fragment cmask(target=@CMRT@, rt1=@RT@) {
             c0 += li * contactShadow(P, N, l, min(uContactLength, d - 16.0), rot, jit, IGI_LAMP_THICK, IGI_LAMP_SIZE / max(d, 1.0));
         }
         float t1 = 0.0, c1 = 0.0;
+        reachFetch(P, N);
         for (int k = 0; k < NLAMP; ++k)
         {
+            if (!lampReaches(k))
+                continue;   // other rooms and floors (baked lamp reach)
             vec3 lp = LAMP_POS[k].xyz;
             float r = LAMP_POS[k].w;
             vec3 lv = lp - P;
@@ -197,6 +200,9 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
     #define IGI_AO 0
     // 1 = deep shadow maps of the flames (igiDeep, baker.deep_maps)
     #define IGI_DEEP 0
+    // number of lamp reach volumes (igiReach0..2, baker.reach_volumes):
+    // per probe the baked lamps seen from around it; 0 = all lamps
+    #define IGI_REACH 0
 
     const vec3 GRID_ORIGIN = @ORIGIN@;
     const float GRID_SPACING = @SPACING@;
@@ -229,6 +235,45 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         vec4 ind = omw_Texture3D(igiInd, (b + 0.5) / BRICK_DIMS);
         a = ind.xyz * BRICK + (cc - b * BRICK);
         return vec4((a + 0.5) / ATLAS_DIMS, ind.w);
+    }
+
+    // Baked lamps that reach this place (bits, baker.reach_volumes): of the
+    // probe nearest to P (each probe's mask covers a box of one grid spacing
+    // around it).  Outside stored bricks: all lamps.
+    vec4 gReach0 = vec4(2047.0), gReach1 = vec4(2047.0), gReach2 = vec4(2047.0);
+    void reachFetch(vec3 P, vec3 N)
+    {
+#if IGI_REACH
+        vec3 cc = floor((P + N * 0.3 * GRID_SPACING - GRID_ORIGIN) / GRID_SPACING + 0.5);
+        if (any(lessThan(cc, vec3(0.0))) || any(greaterThanEqual(cc, GRID_DIMS)))
+            return;
+        vec3 a;
+        vec4 loc = locate(cc, a);
+        if (loc.w < 0.5)
+            return;
+        gReach0 = omw_Texture3D(igiReach0, loc.xyz);
+#if IGI_REACH > 1
+        gReach1 = omw_Texture3D(igiReach1, loc.xyz);
+#endif
+#if IGI_REACH > 2
+        gReach2 = omw_Texture3D(igiReach2, loc.xyz);
+#endif
+#endif
+    }
+    bool lampReaches(int k)
+    {
+#if IGI_REACH
+        float fk = float(k);
+        float t = floor(fk / 44.0 + 0.001);
+        float r = fk - t * 44.0;
+        float ch = floor(r / 11.0 + 0.001);
+        float b = r - ch * 11.0;
+        vec4 m = t < 0.5 ? gReach0 : (t < 1.5 ? gReach1 : gReach2);
+        float v = ch < 0.5 ? m.x : (ch < 1.5 ? m.y : (ch < 2.5 ? m.z : m.w));
+        return mod(floor(v / exp2(b) + 0.001), 2.0) > 0.5;
+#else
+        return true;
+#endif
     }
 
     // Probe visibility (same as baker.vis_weight): per probe an 8x8
@@ -972,6 +1017,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
             if (cs > 0.0)
                 dirC += dl * 0.5;
         }
+        reachFetch(P, N);
 #if IGI_DEEP
         // unshadowed light of the baked lamps here (no texture reads): the
         // reference for skipping weak lamps below
@@ -981,6 +1027,8 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         {
             if (noLamps || oldSh)
                 break;
+            if (!lampReaches(k))
+                continue;
             vec3 lvw = LAMP_POS[k].xyz - P;
             float dw2 = dot(lvw, lvw);
             float csw = dot(N, lvw) * inversesqrt(max(dw2, 1e-6));
@@ -996,6 +1044,10 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
         {
             if (noLamps)
                 break;
+            // lamps that cannot reach this place (other rooms, other
+            // floors: baker.reach_volumes) are skipped without a lookup
+            if (!lampReaches(k))
+                continue;
             vec3 lp = LAMP_POS[k].xyz;
             float r = LAMP_POS[k].w;
             vec3 lv = lp - P;

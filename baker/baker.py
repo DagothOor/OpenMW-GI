@@ -765,6 +765,128 @@ def deep_maps(lpos, lidx, lsize, smaps, R, verts, tris, uv, col, tmat, mat_tex, 
 
 
 # --------------------------------------------------------------------------
+# lamp reach: per probe the baked lamps whose flame is seen (even partly)
+# from somewhere within one grid spacing of it.  The shader skips the other
+# lamps at a pixel (other rooms, other floors) without a shadow lookup.
+# Governor's Hall: 80% of the lamps shadow-tested per pixel were fully
+# hidden there.  Conservative: any of the 5x5x5 points of the box around
+# the probe, any of the 3x3 texels of the deep shadow map around its
+# direction, more than 0.5% of the flame seen.
+# --------------------------------------------------------------------------
+REACH_BITS = 11          # integers to 2047 are exact in half floats
+REACH_PER_TEX = 4 * REACH_BITS
+REACH_MAX_TEX = 3
+
+
+@njit(cache=True)
+def _deep_at(dm, s, tv, tu, m):
+    if m <= 1.0:
+        return dm[s, tv, tu, 0]
+    u = 1.0 - 1.0 / m
+    if u <= 0.05:
+        return dm[s, tv, tu, 1]
+    if u <= 0.4:
+        return dm[s, tv, tu, 1] + (dm[s, tv, tu, 2] - dm[s, tv, tu, 1]) * (u - 0.05) / 0.35
+    w = min(max((u - 0.4) / 0.5, 0.0), 1.0)
+    return dm[s, tv, tu, 2] + (dm[s, tv, tu, 3] - dm[s, tv, tu, 2]) * w
+
+
+@njit(parallel=True, cache=True)
+def reach_fine(lpos, lidx, smaps, dmaps, R, f0, fdims, fstep):
+    """visibility of each lamp at the nodes of a grid of step fstep from f0"""
+    n = lidx.shape[0]
+    FX, FY, FZ = fdims[0], fdims[1], fdims[2]
+    out = np.zeros((n, FX, FY, FZ), np.uint8)
+    for job in prange(n * FX):
+        s = job // FX
+        ix = job % FX
+        li = lidx[s]
+        for iy in range(FY):
+            for iz in range(FZ):
+                dx = f0[0] + ix * fstep - lpos[li, 0]
+                dy = f0[1] + iy * fstep - lpos[li, 1]
+                dz = f0[2] + iz * fstep - lpos[li, 2]
+                dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+                if dist < 1.0:
+                    out[s, ix, iy, iz] = 1
+                    continue
+                a = abs(dx) + abs(dy) + abs(dz)
+                ox = dx / a
+                oy = dy / a
+                if dz < 0.0:
+                    nx = (1.0 - abs(oy)) * (1.0 if ox >= 0.0 else -1.0)
+                    ny = (1.0 - abs(ox)) * (1.0 if oy >= 0.0 else -1.0)
+                    ox = nx
+                    oy = ny
+                tu0 = min(max(int((ox * 0.5 + 0.5) * R), 0), R - 1)
+                tv0 = min(max(int((oy * 0.5 + 0.5) * R), 0), R - 1)
+                seen = False
+                for dv in range(-1, 2):
+                    tv = tv0 + dv
+                    if tv < 0 or tv >= R:
+                        continue
+                    for du in range(-1, 2):
+                        tu = tu0 + du
+                        if tu < 0 or tu >= R:
+                            continue
+                        dq = smaps[s, tv, tu]
+                        if dq >= SH_MAX or _deep_at(dmaps, s, tv, tu, (dist - 2.0) / max(dq, 1e-3)) > 0.005:
+                            seen = True
+                            break
+                    if seen:
+                        break
+                if seen:
+                    out[s, ix, iy, iz] = 1
+    return out
+
+
+@njit(parallel=True, cache=True)
+def _reach_probes(fine, dims):
+    n = fine.shape[0]
+    X, Y, Z = dims[0], dims[1], dims[2]
+    out = np.zeros((X, Y, Z, n), np.uint8)
+    for job in prange(X):
+        for y in range(Y):
+            for z in range(Z):
+                for s in range(n):
+                    hit = 0
+                    for a in range(5):
+                        for b in range(5):
+                            for c in range(5):
+                                if fine[s, 2 * job + a, 2 * y + b, 2 * z + c]:
+                                    hit = 1
+                                    break
+                            if hit:
+                                break
+                        if hit:
+                            break
+                    out[job, y, z, s] = hit
+    return out
+
+
+def reach_volumes(origin, spacing, dims, lpos, lidx, smaps, dmaps):
+    """[(X,Y,Z,4) float32 volumes]: bit (k % 11) of channel (k // 11) % 4 of
+    volume k // 44 = baked lamp (shadow slot) k reaches this probe's box"""
+    n = len(lidx)
+    if n == 0 or n > REACH_PER_TEX * REACH_MAX_TEX:
+        return []
+    dims = np.asarray(dims, np.int64)
+    fstep = 0.5 * spacing
+    f0 = np.asarray(origin, np.float64) - spacing
+    fdims = 2 * (dims - 1) + 5
+    fine = reach_fine(lpos, lidx, smaps, dmaps, smaps.shape[1], f0, fdims, fstep)
+    bits = _reach_probes(fine, dims)
+    vols = []
+    for t in range((n + REACH_PER_TEX - 1) // REACH_PER_TEX):
+        v = np.zeros((*dims, 4), np.float32)
+        for k in range(t * REACH_PER_TEX, min(n, (t + 1) * REACH_PER_TEX)):
+            r = k - t * REACH_PER_TEX
+            v[..., r // REACH_BITS] += bits[..., k].astype(np.float32) * float(1 << (r % REACH_BITS))
+        vols.append(v)
+    return vols
+
+
+# --------------------------------------------------------------------------
 # driver
 # --------------------------------------------------------------------------
 def make_grey(sc):
@@ -887,6 +1009,10 @@ def bake(sc, spacing=64.0, nrays=192, bounces=4, cutoff=2e-4, margin=0.25, albed
                       sc["bmin"], sc["bmax"], sc["ba"], sc["bb"], sc["order"], sc["town"]) \
         if len(lidx) else np.zeros((0, SH_RES, SH_RES, len(DEEP_M)), np.float32)
     log(f"  deep shadow maps of the flames ({time.time() - t0:.1f}s)")
+    t0 = time.time()
+    reach = reach_volumes(origin, float(spacing), dims, lpos, lidx, smaps, dmaps)
+    if len(reach):
+        log(f"  lamp reach per probe ({time.time() - t0:.1f}s)")
     # probes that got data by dilation (inside walls next to valid ones):
     # used by the shader only where no valid probe is around
     filled = valid.astype(bool)
@@ -900,4 +1026,5 @@ def bake(sc, spacing=64.0, nrays=192, bounces=4, cutoff=2e-4, margin=0.25, albed
                 share=scatter(pack_share(share), (4,)),
                 ao=dilate(scatter(probe_ao(ids, nrays, ht, AO_RADIUS), (4,)), valid),
                 shadow_maps=smaps, deep_maps=dmaps, shadow_lights=lidx,
+                **{f"reach{j}": v for j, v in enumerate(reach)},
                 shadow=shadow, leng=leng, valid=valid, vis=vis)
