@@ -182,7 +182,7 @@ fragment cmask(target=@CMRT@, rt1=@RT@) {
     }
 }
 
-fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi, rt4=@CMRT@_zp) {
+fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi) {
     // Interior GI for "@CELL@" (generated, do not edit by hand)
     //
     // The InteriorGI core shaders draw  pixel = (albedo * L_eng)^(1/2.2)
@@ -871,7 +871,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi, rt4=@CMRT@
     // near field light (ssgi pass), filtered like the mask: rgb irradiance, a occlusion
     // near field light (ssgi pass, half resolution, already denoised 9x9 by
     // gbx/gby): upsampled bilinearly from its 4 nearest texels, each
-    // weighted by how close its depth (half resolution depth, same grid) is
+    // weighted by how close its depth (read at the texel's centre) is
     // to this pixel's.  Was a second 5x5 filter (50 reads) on top of the
     // denoiser: double work, extra blur.
     vec4 giFiltered(vec2 uv)
@@ -889,7 +889,7 @@ fragment main(target=@CMRT@_fin, rt1=@RT@, rt2=@CMRT@, rt3=@CMRT@_gi, rt4=@CMRT@
         {
             vec2 o = vec2(float(j - (j / 2) * 2), float(j / 2));
             vec2 u = (clamp(b + o, vec2(0.0), hr - 1.0) + 0.5) / hr;
-            float z = omw_Texture2D(@CMRT@_zp, u).r;
+            float z = omw_GetLinearDepth(u);   // the depth buffer: a pass binds at most three render targets (rt1..rt3), _zp would be a fourth
             vec4 g = omw_Texture2D(@CMRT@_gi, u);
             float dz = abs(z - zc);
             float w = mix(1.0 - f.x, f.x, o.x) * mix(1.0 - f.y, f.y, o.y)
