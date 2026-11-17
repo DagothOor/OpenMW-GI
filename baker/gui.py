@@ -288,11 +288,10 @@ button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:
 <div id=maptip>—</div>
 <div class=legend><span><i style="background:#3fae5a"></i>запечено, шейдер актуален</span>
 <span><i style="background:#e0902a"></i>запечено, шейдер не обновлён (нужно «Обновить шейдеры»)</span>
-<span><i style="background:#d04040"></i>нужно запечь заново</span>
-<span><i style="background:#a35fd0;border-radius:6px"></i>интерьер запечён старой версией бейкера (нужно перепечь)</span>
+<span><i style="background:#d04040"></i>нужно запечь заново (у интерьеров — и запечённые старой версией бейкера)</span>
 <span><i style="background:#3f7fd0;border-radius:6px"></i>интерьер запечён в отладочном режиме (всё серое)</span>
 <span><i style="background:transparent;border:2px dashed #f2d74e;width:8px;height:8px"></i>выбрано для запекания</span>
-<span><i style="background:#cfd3d8;border-radius:6px"></i>точка в углу ячейки: интерьеры с входом здесь (цвет как выше, светлая — есть незапечённые; видна при приближении)</span></div>
+<span><i style="background:#cfd3d8;border-radius:6px"></i>точка в углу ячейки: интерьеры с входом здесь (цвет как выше; светлая — есть незапечённые; видна при приближении)</span></div>
 <div id=intstate class=hint></div>
 <div class=hint>Левая кнопка: протянуть — выбрать прямоугольник ячеек (попадает в «Прямоугольники ячеек»); щелчок по выбранному — убрать. Колесо — масштаб, правая кнопка — сдвиг.</div>
 <button class=sec onclick="loadMap(true)">Обновить карту</button> <button class=sec onclick="clearBoxes()">Снять выбор</button>
@@ -307,8 +306,8 @@ async function init(){const s=await (await fetch('/settings')).json();for(const 
 document.getElementById('boxes').addEventListener('input',draw);loadMap(false);poll()}
 // ---------------- exterior map ----------------
 const M={cells:[],byKey:{},names:[],regions:[],img:null,bx:[0,0,0,0],cx:0,cy:0,sc:8,drag:null,pan:null,loaded:false};
-const STC={current:'#3fae5a',outdated:'#e0902a',broken:'#d04040',missing:'#d04040',grey:'#3f7fd0',olddata:'#a35fd0'};
-const STN={olddata:'запечено старой версией бейкера (нет долей ламп, AO, глубоких карт теней) — нужно перепечь',grey:'отладочное запекание: всё серое',current:'шейдер актуален',outdated:'шейдер не обновлён — нужно «Обновить шейдеры»',broken:'нужно запечь заново (в шейдере нет данных запекания)',missing:'шейдер не найден — нужно запечь заново'};
+const STC={current:'#3fae5a',outdated:'#e0902a',broken:'#d04040',missing:'#d04040',grey:'#3f7fd0',olddata:'#d04040'};
+const STN={olddata:'нужно запечь заново (запечено старой версией бейкера)',grey:'отладочное запекание: всё серое',current:'шейдер актуален',outdated:'шейдер не обновлён — нужно «Обновить шейдеры»',broken:'нужно запечь заново (в шейдере нет данных запекания)',missing:'шейдер не найден — нужно запечь заново'};
 async function loadMap(force){
  const tip=document.getElementById('maptip');tip.textContent='Загрузка карты…';
  try{const q='/mapdata?cfg='+encodeURIComponent(document.getElementById('cfg').value)+'&out='+encodeURIComponent(document.getElementById('out').value);
@@ -351,7 +350,7 @@ function draw(){selSummary();const cv=document.getElementById('map');if(cv.width
   for(let y=y0;y<=y1+1;y++){const p=toScr(0,y)[1];g.moveTo(0,p);g.lineTo(cv.width,p)}g.stroke()}
  for(const r of M.regions){const c=STC[r.state]||'#d04040';rect(g,r.cells,c+'55',c)}
  if(M.sc>=10)for(const k in M.cellInt){const n=intCount(M.cellInt[k]);const [x,y]=k.split(',').map(Number);const [px,py]=toScr(x+0.78,y+0.78);
-  g.beginPath();g.arc(px,py,Math.max(3,M.sc*0.08),0,7);g.fillStyle=n.none+n.broken?'#cfd3d8':(n.olddata?STC.olddata:(n.outdated?STC.outdated:(n.grey?STC.grey:STC.current)));g.fill();g.lineWidth=1;g.strokeStyle='#000';g.stroke()}
+  g.beginPath();g.arc(px,py,Math.max(3,M.sc*0.08),0,7);g.fillStyle=n.broken+n.olddata?STC.broken:(n.none?'#cfd3d8':(n.outdated?STC.outdated:(n.grey?STC.grey:STC.current)));g.fill();g.lineWidth=1;g.strokeStyle='#000';g.stroke()}
  for(const b of boxes())rect(g,b,'rgba(242,215,78,0.15)','#f2d74e',[6,4]);
  if(M.drag&&M.drag.moved){const a=[Math.min(M.drag.a[0],M.drag.b[0]),Math.min(M.drag.a[1],M.drag.b[1]),Math.max(M.drag.a[0],M.drag.b[0]),Math.max(M.drag.a[1],M.drag.b[1])];rect(g,a,'rgba(242,215,78,0.25)','#fff',[4,3])}
  if(M.sc>=6){g.font=(M.sc>=14?'12px':'10px')+' system-ui';g.textAlign='center';
