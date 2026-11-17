@@ -394,7 +394,7 @@ def write_cell(out_dir, cell_name, res, lights=(), light_int=None, grey=False):
         lp.append(f"vec4({L['pos'][0]:.2f}, {L['pos'][1]:.2f}, {L['pos'][2]:.2f}, {float(L['radius']):.1f})")
         lc.append(f"vec4({I[0]:.6g}, {I[1]:.6g}, {I[2]:.6g}, {float(L.get('size') or 0.0):.2f})")
     if not lp:
-        lp, lc = ["vec4(0.0, 0.0, -1e9, 1.0)"], ["vec4(0.0)"]
+        lp, lc = [NO_LAMP], ["vec4(0.0)"]
     text = text.replace("@NLAMP@", str(len(lp)))
     text = text.replace("@LAMP_POS@", ",\n        ".join(lp)).replace("@LAMP_COL@", ",\n        ".join(lc))
     text = text.replace("@SH_RES@", f"{float(sres):.1f}").replace("@SH_COLS@", f"{float(scols):.1f}")
@@ -419,6 +419,9 @@ def write_cell(out_dir, cell_name, res, lights=(), light_int=None, grey=False):
 MODEL_VERSION = "0.6"
 
 
+NO_LAMP = "vec4(0.0, 0.0, -1e9, 1.0)"   # the lamp list's placeholder when a cell has no baked lamps
+
+
 def is_current(shader_path):
     """True if a cell shader exists, was made with the current lighting model
     and has all baked data the shader uses now.  Interior data added since:
@@ -432,9 +435,12 @@ def is_current(shader_path):
         return False
     if GREY_MARK in s:
         return False   # grey debug bake: a normal bake replaces it
+    # no baked lamps: the lamp list holds one placeholder far below (write_shader),
+    # so NLAMP is 1 there, and there are no deep maps or reach volumes to have
+    no_lamps = "const int NLAMP = 0;" in s or NO_LAMP in s
     return f'version = "{MODEL_VERSION}";' in s and "sampler_3d igiShare {" in s and "sampler_3d igiAO {" in s \
-        and ("sampler_2d igiDeep {" in s or "const int NLAMP = 0;" in s) \
-        and ("sampler_3d igiReach0 {" in s or "const int NLAMP = 0;" in s)
+        and ("sampler_2d igiDeep {" in s or no_lamps) \
+        and ("sampler_3d igiReach0 {" in s or no_lamps)
 
 
 def write_cells(out_dir, mapping):

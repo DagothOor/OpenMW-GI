@@ -289,6 +289,8 @@ button.sec{background:#3a3e44;color:var(--fg)}button:disabled{opacity:.4;cursor:
 <div class=legend><span><i style="background:#3fae5a"></i>запечено, шейдер актуален</span>
 <span><i style="background:#e0902a"></i>запечено, шейдер не обновлён (нужно «Обновить шейдеры»)</span>
 <span><i style="background:#d04040"></i>нужно запечь заново</span>
+<span><i style="background:#a35fd0;border-radius:6px"></i>интерьер запечён старой версией бейкера (нужно перепечь)</span>
+<span><i style="background:#3f7fd0;border-radius:6px"></i>интерьер запечён в отладочном режиме (всё серое)</span>
 <span><i style="background:transparent;border:2px dashed #f2d74e;width:8px;height:8px"></i>выбрано для запекания</span>
 <span><i style="background:#cfd3d8;border-radius:6px"></i>точка в углу ячейки: интерьеры с входом здесь (цвет как выше, светлая — есть незапечённые; видна при приближении)</span></div>
 <div id=intstate class=hint></div>
