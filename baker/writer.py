@@ -751,15 +751,24 @@ def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, na
     dsun = res.get("dsun")
     if dsun is None:
         dsun = np.ones(valid.shape + (K,), np.float32)
-    ND = (K + 3) // 4
+    # overcast sky visibility (ext_baker vsko): c1 in the 3 slots after the
+    # sun positions (ND = ext_nd), c0 in the probe offsets' w
+    vsko = res.get("vsko")
+    if vsko is None:
+        vsko = vsky.copy()
+        vsko[..., 0] = np.abs(res["vsky"][..., 0])
+    ND = ext_nd(K, True)
     dpad = np.ones(valid.shape + (ND * 4,), np.float32)
     dpad[..., :K] = dsun
+    dpad[..., K:K + 3] = vsko[..., 1:4]
     vols += [dpad[..., 4 * j:4 * j + 4] for j in range(ND)]
     # offset of probes moved out of walls, in units of the spacing
     poff = res.get("poff")
     if poff is None:
         poff = np.zeros(valid.shape + (4,), np.float32)
-    vols.append(poff.astype(np.float32))
+    poff = poff.astype(np.float32).copy()
+    poff[..., 3] = vsko[..., 0]
+    vols.append(poff)
     poff_tex = 4 + K + ND
     NE = (len(end_k) * 2 + 3) // 4
     epad = np.ones(valid.shape + (NE * 4,), np.float32)
@@ -812,6 +821,7 @@ def write_exterior(out_dir, region, res, match_sun=True, global_shader=False, na
     text = text.replace("@DSUNFETCH@", dfetch)
     text = text.replace("@POFFTEX@", f"igiTex{poff_tex}")
     text = text.replace("@SUNCOLFETCH@", sun_colour_fetch(K, poff_tex + 1))
+    text = set_overcast(text, K, True)
     text = text.replace("@REGION@", region.replace('"', "'"))
     text = text.replace("@ORIGIN@", vec(o))
     text = text.replace("@SPACING@", f"{res['spacing']:.4f}")
@@ -925,6 +935,26 @@ def sun_colour_fetch(K, first_tex):
         lines.append(f"        if (k == {k}) {{ vec2 rb = omw_Texture3D({tex}, t).{comp}; "
                      f"return vec3(rb.x, (1.0 - 0.2126 * rb.x - 0.0722 * rb.y) / 0.7152, rb.y); }}")
     return "\n".join(lines)
+
+
+def ext_nd(K, overcast):
+    """number of 4-channel volumes after the K sun bounce volumes: direct sun
+    visibility per sun position, then (bakes since 17.11) the overcast sky
+    visibility's c1 in 3 more slots"""
+    return (K + 6) // 4 if overcast else (K + 3) // 4
+
+
+def set_overcast(text, K, on):
+    """#define IGI_OVERCAST and the fetch of the overcast sky visibility's c1
+    (3 slots after the K direct sun visibilities, ext_nd)"""
+    comps = "xyzw"
+    if on:
+        parts = [f"omw_Texture3D(igiTex{4 + K + s // 4}, t).{comps[s % 4]}" for s in range(K, K + 3)]
+        fetch = "vec3(" + ", ".join(parts) + ")"
+    else:
+        fetch = "vec3(0.0)"
+    text = text.replace("@OVCFETCH@", fetch)
+    return text.replace("@OVC@", "1" if on else "0")
 
 
 EXT_DEFAULT = "igi_ext_sky"

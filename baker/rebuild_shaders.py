@@ -117,7 +117,8 @@ def rebuild_exterior(s, name):
     if missing:
         return None, missing
     K = int(round(float(v["NSUN"])))
-    ND = (K + 3) // 4
+    ovc = grab(s, r"#define IGI_OVERCAST (\w+)") == "1"   # bakes since 17.11
+    ND = writer.ext_nd(K, ovc)
     comps = "xyzw"
     fetch = "\n".join(f"        if (k == {k}) return omw_Texture3D(igiTex{4 + k}, t);" for k in range(K))
     dfetch = "\n".join(f"        if (k == {k}) return omw_Texture3D(igiTex{4 + K + k // 4}, t).{comps[k % 4]};"
@@ -129,6 +130,7 @@ def rebuild_exterior(s, name):
     # bakes since 01.11 have the end-of-arc bounce colours after the offsets
     ntex = len(re.findall(r"^sampler_3d igiTex\d+ ", "".join(smp), re.M))
     t = t.replace("@SUNCOLFETCH@", writer.sun_colour_fetch(K, 4 + K + ND + 1 if ntex > 4 + K + ND + 1 else None))
+    t = writer.set_overcast(t, K, ovc)
     t = t.replace("@REGION@", v["REGION"]).replace("@VERSION@", writer.MODEL_VERSION)
     for k in ("ORIGIN", "SPACING", "DIMS", "BDIMS", "ADIMS", "BRICK", "NSUN", "MATCHSUN", "GLOBAL",
               "HORIZON", "HORIGIN", "HSPACING", "HDIMS", "HBDIMS", "HADIMS"):

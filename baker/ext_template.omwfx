@@ -276,6 +276,13 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
     // orbit values per point where the sun comes out or goes behind
     // something, horizon.py "moment format")
     #define IGI_HOR_SDF @HSDF@
+    // 1: the probes also have the sky visibility for an overcast sky (CIE,
+    // zenith 3x the horizon; bakes since 17.11), mixed with the clear one
+    // by gClear
+    #define IGI_OVERCAST @OVC@
+    // weather: 1 clear sky, 0 overcast (set at the start of main from the
+    // sun's visibility); the mask pass leaves it at 1
+    float gClear = 1.0;
     // 1 in the cell variants written by far.py (pass igifar, render target _far)
     #define IGI_FAR 0
     // 1 when the mod has the terrain sun map (terrain_bake.py), sampler igiTerrSun
@@ -395,7 +402,8 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
             vec3 tw = mix(1.0 - f, f, o);
             float w = tw.x * tw.y * tw.z;
             // probes stuck in walls were moved by the baker into free space
-            vec3 pp = GRID_ORIGIN + (cc + omw_Texture3D(@POFFTEX@, t).xyz) * GRID_SPACING;
+            vec4 po = omw_Texture3D(@POFFTEX@, t);
+            vec3 pp = GRID_ORIGIN + (cc + po.xyz) * GRID_SPACING;
             vec3 toProbe = pp - P;
             float fa = 0.5 * (dot(normalize(toProbe + 1e-6), N) + 1.0);
             w *= fa * fa + 0.02;
@@ -406,7 +414,11 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
             vec3 chSun = omw_Texture3D(igiTex3, t).rgb;
             vec3 sb = mix(max(l1(sunCoef(k0, t), N), 0.0) * sunColour(k0, t, chSun),
                           max(l1(sunCoef(k1, t), N), 0.0) * sunColour(k1, t, chSun), kf);
+#if IGI_OVERCAST
+            aV[s] += w * max(mix(l1(vec4(po.w, @OVCFETCH@), N), l1(v, N), gClear), 0.0);
+#else
             aV[s] += w * max(l1(v, N), 0.0);
+#endif
             aB[s] += w * bl * chSky;
             aS[s] += w * sb;
             aD[s] += w * mix(dsunVis(k0, t), dsunVis(k1, t), kf);
@@ -1321,6 +1333,7 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
         // compute the pixel at the centre of the view and store its terms
         // instead of a colour (read by the out pass); -99 = no data there.
         float probe = (uReadout > 0.5 && gl_FragCoord.y < 1.0 && gl_FragCoord.x < 3.0) ? floor(gl_FragCoord.x) : -1.0;
+        gClear = smoothstep(0.45, 0.95, clamp(omw.sunVis, 0.0, 1.0));   // as clearSky below
         vec2 uv = probe >= 0.0 ? vec2(0.5) : omw_TexCoord;
         vec4 scene = omw_GetLastShader(uv);
         omw_FragColor = probe >= 0.0 ? vec4(-99.0) : vec4(scene.rgb, 0.0);   // a = view depth of a finished pixel (ssgi), 0 = none
@@ -1395,13 +1408,14 @@ fragment main(target=@CMRT@_fin, rt1=@CMRT@, rt2=@CMRT@_gi) {
         }
         if (found < 0.5)
         {
-            vsky = 0.5 + 0.5 * N.z;
+            // open sky: clear 0.5 + 0.5 n.z, overcast 6/13 + 7/13 n.z (ext_baker.OVC_K)
+            vsky = max(mix(0.4615 + 0.5385 * N.z, 0.5 + 0.5 * N.z, gClear), 0.0);
             bsky = vec3(GROUND_ALBEDO * (0.5 - 0.5 * N.z));
             bsun = vec3(GROUND_ALBEDO * max(l.z, 0.0) * (0.5 - 0.5 * N.z));
             dvis = S;
             if (leaf)
             {
-                vsky = (vsky + tl * (0.5 - 0.5 * N.z)) / (1.0 + tl);
+                vsky = (vsky + tl * max(mix(0.4615 - 0.5385 * N.z, 0.5 - 0.5 * N.z, gClear), 0.0)) / (1.0 + tl);
                 bsky = (bsky + tl * vec3(GROUND_ALBEDO * (0.5 + 0.5 * N.z))) / (1.0 + tl);
                 bsun = (bsun + tl * vec3(GROUND_ALBEDO * max(l.z, 0.0) * (0.5 + 0.5 * N.z))) / (1.0 + tl);
             }

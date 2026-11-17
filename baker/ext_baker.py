@@ -4,7 +4,10 @@ Per probe, as L1 irradiance (the same convention as the interior probes:
 E(n) = c0 + c1 . n, in the units of the core shaders):
   vsky   (4)        sky light that reaches the point directly, for a sky whose
                     irradiance on an open, upward facing surface is 1
-                    (= A * vsky(n) at runtime, A = weather ambient colour)
+                    (= A * vsky(n) at runtime, A = weather ambient colour);
+                    a sky of the same brightness in every direction (clear)
+  vsko   (4)        the same for an overcast sky (CIE: the zenith three times
+                    as bright as the horizon), mixed in by the weather
   ssky   (3, 4)     same plus all bounces of sky light (RGB, the surfaces tint it)
   sun    (K, 3, 4)  bounced sun light only (no direct sun), per unit sun
                     irradiance, for K sun positions along the sun arc
@@ -28,6 +31,10 @@ from tracer import intersect, rand01
 from baker import (probe_dir, shade_hit, vis_moments, vis_weight, dilate_inplace, OCT)
 
 GROUND_ALBEDO = 0.2
+# overcast sky weight scale: with radiance K (1 + 2 cos(zenith)) the L1 of an
+# open sky is c0 = K, c1.z = 7/6 K; K = 6/13 gives c0 + c1.z = 1 (an upward
+# surface), as the clear sky's 0.5 + 0.5
+OVC_K = 6.0 / 13.0
 CELL = 8192.0
 
 
@@ -103,6 +110,7 @@ def trace_ext(probes, ids, nrays, sdirs,
     hit_state = np.zeros((P, nrays), np.int8)        # 0 miss, 1 front, 2 back
     hit_t = np.full((P, nrays), np.inf, np.float32)
     vsky = np.zeros((P, 4), np.float32)
+    vsko = np.zeros((P, 4), np.float32)
     for p in prange(P):
         buf = np.zeros(12)
         ox, oy, oz = probes[p, 0], probes[p, 1], probes[p, 2]
@@ -116,6 +124,11 @@ def trace_ext(probes, ids, nrays, sdirs,
                 if dz > 0.0:
                     vsky[p, 0] += 1.0
                     vsky[p, 1] += 2.0 * dx; vsky[p, 2] += 2.0 * dy; vsky[p, 3] += 2.0 * dz
+                    # overcast: radiance ~ 1 + 2 cos(zenith angle), scaled so that
+                    # an open, upward facing surface gets 1 as with vsky
+                    wo = OVC_K * (1.0 + 2.0 * dz)
+                    vsko[p, 0] += wo
+                    vsko[p, 1] += 2.0 * wo * dx; vsko[p, 2] += 2.0 * wo * dy; vsko[p, 3] += 2.0 * wo * dz
                 continue
             hit_t[p, i] = t
             back = shade_hit(tri, bu, bv, dx, dy, dz, verts, tris, uv, acol, emis, tmat, town,
@@ -140,7 +153,8 @@ def trace_ext(probes, ids, nrays, sdirs,
                     hit_sun[p, i, k] = min(int(cs * 255.0 + 0.5), 255)
         for c in range(4):
             vsky[p, c] /= nrays
-    return hit_pos, hit_nrm, hit_alb, hit_sun, hit_state, hit_t, vsky
+            vsko[p, c] /= nrays
+    return hit_pos, hit_nrm, hit_alb, hit_sun, hit_state, hit_t, vsky, vsko
 
 
 @njit(parallel=True, cache=True)
@@ -338,7 +352,7 @@ def bake_exterior(sc, lands, grids, spacing=128.0, nrays=128, bounces=3, K=9, ma
 
     orbits, sd = sun_dirs(K, match_sun)
     t0 = time.time()
-    hp, hn, ha, hs_, hst, ht, vsky = trace_ext(
+    hp, hn, ha, hs_, hst, ht, vsky, vsko = trace_ext(
         pos, ids, nrays, sd,
         sc["verts"], sc["tris"], sc["uv"], sc["col"], sc["emis"], sc["tmat"], sc["town"],
         sc["mat_tex"], sc["mat_glow"], sc["mat_flags"], sc["mat_thr"], sc["atlas"],
@@ -369,6 +383,8 @@ def bake_exterior(sc, lands, grids, spacing=128.0, nrays=128, bounces=3, K=9, ma
     dilate_inplace(coef, valid)
     vs = scatter(vsky, (4,))
     dilate_inplace(vs, valid)
+    vo = scatter(vsko, (4,))
+    dilate_inplace(vo, valid)
     t0 = time.time()
     hcol = np.repeat(H[:, :, None], Z, axis=2).ravel()[ids].astype(np.float64)
     dv = sun_direct_vis(pos, ids, 32, float(spacing), sd, hcol,
@@ -388,4 +404,4 @@ def bake_exterior(sc, lands, grids, spacing=128.0, nrays=128, bounces=3, K=9, ma
     poff = np.zeros((X, Y, Z, 4), np.float32)
     poff.reshape(-1, 4)[ids, :3] = offs[keep]
     return dict(origin=origin, spacing=float(spacing), dims=dims, valid=valid, filled=filled, vis=vis, poff=poff,
-                vsky=vs, ssky=coef[:, :, :, 0], sun=coef[:, :, :, 1:], dsun=dsun, orbits=orbits, sun_dirs=sd)
+                vsky=vs, vsko=vo, ssky=coef[:, :, :, 0], sun=coef[:, :, :, 1:], dsun=dsun, orbits=orbits, sun_dirs=sd)
