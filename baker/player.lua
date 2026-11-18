@@ -427,6 +427,76 @@ local function updateModeLabel()
     end
 end
 
+-- Window light (interiors baked with window glass, igiWin): the sky outside
+-- the windows.  core.weather answers only in an active exterior cell, so the
+-- weather is noted while outside (and saved with the game); inside, the sky
+-- colour is that weather's colour at the current hour.
+local lastWeather = nil   -- { cur = record id, nxt = record id or nil, tr = 0..1 }
+local function noteWeather()
+    local cell = self.cell
+    if cell == nil or not (cell.isExterior or cell.isQuasiExterior) then
+        return
+    end
+    local ok, w = pcall(core.weather.getCurrent, cell)
+    if not ok or w == nil then
+        return
+    end
+    local okN, n = pcall(core.weather.getNext, cell)
+    local okT, tr = pcall(core.weather.getTransition, cell)
+    lastWeather = {
+        cur = tostring(w.recordId),
+        nxt = (okN and n ~= nil) and tostring(n.recordId) or nil,
+        tr = (okT and type(tr) == 'number') and tr or 0,
+    }
+end
+
+-- weather colours are given for sunrise, day, sunset and night; between
+-- them linearly (OpenMW's default sunrise 6 h and sunset 18 h, 2 h each)
+local TOD = { { 0, 'night' }, { 4.5, 'night' }, { 6, 'sunrise' }, { 8, 'day' }, { 17, 'day' },
+              { 18.5, 'sunset' }, { 20.5, 'night' }, { 24, 'night' } }
+local function linColor(c)
+    return util.vector3(math.max(c.r, 0) ^ 2.2, math.max(c.g, 0) ^ 2.2, math.max(c.b, 0) ^ 2.2)
+end
+local function todColor(interp, h)
+    for i = 1, #TOD - 1 do
+        local a, b = TOD[i], TOD[i + 1]
+        if h <= b[1] then
+            local f = (h - a[1]) / math.max(b[1] - a[1], 1e-6)
+            return linColor(interp[a[2]]) * (1 - f) + linColor(interp[b[2]]) * f
+        end
+    end
+    return linColor(interp.night)
+end
+local function weatherSky(id, h)
+    local ok, sky, amb = pcall(function()
+        local rec = core.weather.records[id]
+        return todColor(rec.skyColor, h), todColor(rec.ambientColor, h)
+    end)
+    if not ok then
+        return nil
+    end
+    -- as the exterior shader's sky light: at night the sky colour is near
+    -- black and the night's light is in the ambient, so the larger of the two
+    local day = math.min(math.max((h - 5.5) / 1.5, 0), 1) * math.min(math.max((20 - h) / 1.5, 0), 1)
+    local night = util.vector3(math.max(sky.x, amb.x), math.max(sky.y, amb.y), math.max(sky.z, amb.z))
+    return night * (1 - day) + sky * day
+end
+local function windowSky()
+    local h = (core.getGameTime() / 3600) % 24
+    local w = lastWeather or { cur = 'clear', tr = 0 }
+    local sky = weatherSky(w.cur, h) or weatherSky('clear', h) or util.vector3(0, 0, 0)
+    if w.nxt ~= nil and (w.tr or 0) > 0 then
+        local s2 = weatherSky(w.nxt, h)
+        if s2 ~= nil then
+            sky = sky * (1 - w.tr) + s2 * w.tr
+        end
+    end
+    return sky
+end
+local function sendWindowSky(shader)
+    pcall(shader.setVector3, shader, 'uWinSky', windowSky())
+end
+
 settings:subscribe(async:callback(function() applySettings(); updateModeLabel() end))
 
 local function switchTo(key)
@@ -470,6 +540,7 @@ local function switchTo(key)
         end
     end
     shader:setFloat('uFlicker', FLICKER)
+    sendWindowSky(shader)
     current = shader
     applySettings()
 end
@@ -478,6 +549,7 @@ return {
     engineHandlers = {
         onUpdate = function(dt)
             ensureExposure()
+            noteWeather()
             local key = cellKey(self.cell)
             if key ~= currentKey then
                 currentKey = key
@@ -503,6 +575,9 @@ return {
                 if scansHere >= 2 and string.sub(currentKey or '', 1, 4) ~= 'ext:' then
                     sendHere(current)
                 end
+                if string.sub(currentKey or '', 1, 4) ~= 'ext:' then
+                    sendWindowSky(current)
+                end
             elseif #fading > 0 and scansHere >= 2 then
                 for i = #fading, 1, -1 do
                     fading[i].w = fading[i].w - dt / FADE_GONE
@@ -514,8 +589,14 @@ return {
                 pcall(current.setVector4Array, current, 'uFlick', collect())
             end
         end,
-        onLoad = function()
+        onSave = function()
+            return { weather = lastWeather }
+        end,
+        onLoad = function(data)
             currentKey = false
+            if type(data) == 'table' and type(data.weather) == 'table' then
+                lastWeather = data.weather
+            end
             updateModeLabel()
         end,
         onInit = function()

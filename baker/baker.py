@@ -23,6 +23,14 @@ from numba import njit, prange
 
 from tracer import intersect, rand01, tex_fetch
 
+# Window light (prep.MAT_WINDOW glass): what a ray from inside sees through
+# the glass is the sky (above the horizon) or the sunlit-less ground (below),
+# in units of a sky whose irradiance on an open upward surface is 1 (as the
+# exterior probes' vsky); the game multiplies by the current sky colour.
+MAT_WINDOW = 8
+WIN_T = 0.7          # light let through by the (leaded, greenish) glass
+WIN_GROUND = 0.2     # ground below the horizon: albedo * sky irradiance 1
+
 # InteriorGI.esp switches the engine flicker off (constant full brightness);
 # the post shader adds a mild flicker with time average 1.
 FLICKER_MEAN_LINEAR = 1.0
@@ -270,6 +278,7 @@ def trace_probes(probes, ids, nrays, lpos, linten, lum, cutoff, pp, ecol, ek, er
     hit_l0 = np.zeros((P, nrays, 3), np.float32)     # emission + albedo * direct
     hit_state = np.zeros((P, nrays), np.int8)        # 0 miss, 1 front, 2 back
     hit_t = np.full((P, nrays), np.inf, np.float32)  # distance to first hit (front or back)
+    hit_win = np.zeros((P, nrays), np.float32)       # sky radiance seen through window glass
     backfrac = np.zeros(P, np.float32)
     dsh = np.zeros((P, 4), np.float32)               # shader-visible lights, shadowed
     dun = np.zeros((P, 4), np.float32)               # shader-visible lights, unshadowed
@@ -299,6 +308,8 @@ def trace_probes(probes, ids, nrays, lpos, linten, lum, cutoff, pp, ecol, ek, er
                 nback += 1
                 continue
             hit_state[p, i] = 1
+            if mat_flags[tmat[tri]] & MAT_WINDOW:
+                hit_win[p, i] = WIN_T * (1.0 if dz > 0.0 else WIN_GROUND)
             for k in range(3):
                 hit_pos[p, i, k] = buf[k]
                 hit_nrm[p, i, k] = buf[3 + k]
@@ -350,7 +361,7 @@ def trace_probes(probes, ids, nrays, lpos, linten, lum, cutoff, pp, ecol, ek, er
                     e = linten[l, c] / d2
                     dext[p, c, 0] += 0.25 * e
                     dext[p, c, 1] += 0.5 * e * lx; dext[p, c, 2] += 0.5 * e * ly; dext[p, c, 3] += 0.5 * e * lz
-    return hit_pos, hit_nrm, hit_alb, hit_l0, hit_state, hit_t, backfrac, dsh, dun, dext, leng, share
+    return hit_pos, hit_nrm, hit_alb, hit_l0, hit_state, hit_t, backfrac, dsh, dun, dext, leng, share, hit_win
 
 
 # --------------------------------------------------------------------------
@@ -965,7 +976,7 @@ def bake(sc, spacing=64.0, nrays=192, bounces=4, cutoff=2e-4, margin=0.25, albed
 
     # 2) full tracing only for valid probes
     t0 = time.time()
-    hp, hn, ha, hl, hs, ht, _bf, dsh, dun, dext, leng, share = trace_probes(
+    hp, hn, ha, hl, hs, ht, _bf, dsh, dun, dext, leng, share, hw = trace_probes(
         probes[ids], ids, nrays, lpos, linten, lum, cutoff, pp, ecol, ek, erad,
         sc["verts"], sc["tris"], sc["uv"], sc["col"], sc["emis"], sc["tmat"], sc["town"],
         sc["mat_tex"], sc["mat_glow"], sc["mat_flags"], sc["mat_thr"], sc["atlas"],
@@ -986,6 +997,23 @@ def bake(sc, spacing=64.0, nrays=192, bounces=4, cutoff=2e-4, margin=0.25, albed
         flat = gather(ids, nrays, hp, hn, ha, hl, hs, origin, float(spacing), dims, coef, valid, vis)
         coef = dilate(scatter(flat, (3, 4)), valid)
         log(f"  bounce {b + 1}: mean E_ind {coef[valid > 0][..., 0].mean():.4f} ({time.time() - t0:.1f}s)")
+
+    # window light: the same gathering with the sky seen through the glass
+    # as the only source (its bounces off the room included); the glass
+    # itself reflects nothing of it
+    win = None
+    nwin = int((hw > 0).sum())
+    if nwin:
+        t0 = time.time()
+        haw = ha.copy()
+        haw[hw > 0] = 0.0
+        hlw = np.repeat(hw[..., None], 3, axis=-1).astype(np.float32)
+        win = np.zeros((*dims, 3, 4), np.float32)
+        for b in range(bounces):
+            flat = gather(ids, nrays, hp, hn, haw, hlw, hs, origin, float(spacing), dims, win, valid, vis)
+            win = dilate(scatter(flat, (3, 4)), valid)
+        log(f"  window light: {nwin} rays through window glass, mean E {win[valid > 0][..., 0].mean():.4f}"
+            f" ({time.time() - t0:.1f}s)")
 
     shadow = dilate(scatter(np.stack([dsh, dun], 1), (2, 4)), valid)
     # what the shader adds on top of per-pixel direct light: all bounces plus
@@ -1027,4 +1055,5 @@ def bake(sc, spacing=64.0, nrays=192, bounces=4, cutoff=2e-4, margin=0.25, albed
                 ao=dilate(scatter(probe_ao(ids, nrays, ht, AO_RADIUS), (4,)), valid),
                 shadow_maps=smaps, deep_maps=dmaps, shadow_lights=lidx,
                 **{f"reach{j}": v for j, v in enumerate(reach)},
+                **({f"win{c}": win[..., c, :] for c in range(3)} if win is not None else {}),
                 shadow=shadow, leng=leng, valid=valid, vis=vis)

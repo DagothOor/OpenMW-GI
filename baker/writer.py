@@ -134,7 +134,8 @@ def pack_volumes(res):
             leng[..., 0, :], leng[..., 1, :], leng[..., 2, :]]
     # optional volumes of newer bakes: share = which lamps the bounced light
     # comes from (baker.pack_share), ao = baked ambient occlusion (baker.probe_ao)
-    extra = [k for k in ("share", "ao", "reach0", "reach1", "reach2") if k in res]
+    # win0..2 = window light (rgb L1, baker: sky seen through window glass)
+    extra = [k for k in ("share", "ao", "reach0", "reach1", "reach2", "win0", "win1", "win2") if k in res]
     vols += [res[k] for k in extra]
     ind, out, info = pack_bricks(vols, valid, filled, res["vis"], state_vol=4)
     # pack_bricks returns the volumes in order, then vis
@@ -298,7 +299,8 @@ def set_share(text):
     igiAO / igiDeep sampler (bakes since 07.11.2026: per-lamp share of the
     bounced light, baked ambient occlusion, deep shadow maps; older bakes:
     0); IGI_REACH = number of igiReach volumes (14.11.2026)"""
-    for define, smp in (("IGI_SHARE", "igiShare"), ("IGI_AO", "igiAO"), ("IGI_DEEP", "igiDeep")):
+    for define, smp in (("IGI_SHARE", "igiShare"), ("IGI_AO", "igiAO"), ("IGI_DEEP", "igiDeep"),
+                        ("IGI_WIN", "igiWin0")):
         on = re.search(r"^sampler_[23]d " + smp + r" \{", text, re.M) is not None
         # every copy (the main pass and the mask pass)
         text = re.sub(r"^(\s*)#define " + define + r" \d+", r"\g<1>#define " + define + " " + ("1" if on else "0"),
@@ -352,6 +354,9 @@ def write_cell(out_dir, cell_name, res, lights=(), light_int=None, grey=False):
     for j in range(3):
         if f"reach{j}" in info["extra"]:
             add_sampler(f"igiReach{j}", f"{name}_reach{j}.dds", info["extra"][f"reach{j}"])
+    if "win0" in info["extra"]:
+        for c in range(3):
+            add_sampler(f"igiWin{c}", f"{name}_win{c}.dds", info["extra"][f"win{c}"])
     smaps = res.get("shadow_maps", np.zeros((0, 1, 1), np.float32))
     simg, sres, scols = pack_shadow_maps(smaps)
     write_dds_2d_rgba16f(os.path.join(tex_dir, f"{name}_shadow.dds"), simg)

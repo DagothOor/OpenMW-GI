@@ -1,4 +1,6 @@
 """Turn the scene dict from scene.build_cell into flat numba-ready arrays."""
+import os
+
 import numpy as np
 
 from tracer import build_bvh
@@ -118,13 +120,39 @@ def albedo_calibration(atlas, mat_tex, true_albedo=(), tex_names=None, tex_means
     return k_tex[np.clip(mat_tex, 0, len(atlas) - 1)].astype(np.float32)
 
 
+# Window glass of interiors (texture names, lower case, without extension):
+# openings to the outside, lit by the sky behind them (baker: window light
+# channel).  Not windows that glow by design (glow map / emissive material:
+# those are emitters anyway).  Vanilla: the diamond leaded glass of the
+# common and Nord houses (Caldera: 24 wall pieces in 8 interiors).  Not
+# tx_window_pane: lantern glass.  More names: window_textures.txt next to
+# this file, one per line.
+WINDOW_TEXTURES = {"tx_window_diamond_01"}
+try:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "window_textures.txt"), encoding="utf-8") as _f:
+        WINDOW_TEXTURES |= {ln.strip().lower().rsplit(".", 1)[0] for ln in _f if ln.strip() and not ln.startswith("#")}
+except OSError:
+    pass
+MAT_WINDOW = 8     # mat_flags bit
+
+
+def is_window_texture(name):
+    if not name:
+        return False
+    base = os.path.basename(str(name).replace("\\", "/")).lower().rsplit(".", 1)[0]
+    return base in WINDOW_TEXTURES
+
+
 def prepare(sc):
     mats = sc["materials"]
     sc["mat_tex"] = np.array([m[0] for m in mats] or [0], np.int32)
     sc["mat_glow"] = np.array([m[1] for m in mats] or [-1], np.int32)
+    names = sc.get("tex_names") or {}
     flags = []
     for m in mats:
         f = (1 if m[2] else 0) | (2 if m[3] else 0) | (4 if m[5] else 0)
+        if m[1] < 0 and is_window_texture(names.get(m[0])):
+            f |= MAT_WINDOW
         flags.append(f)
     sc["mat_flags"] = np.array(flags or [0], np.int32)
     sc["mat_thr"] = np.array([m[4] for m in mats] or [0.0], np.float32)
